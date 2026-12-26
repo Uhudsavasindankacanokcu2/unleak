@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0] - 2026-12-26
+
+- **Live localhost console (`/_unleak/ui`):** zero-CDN dark-mode dashboard polling `/_unleak/stats` every 2s for masked/restored/exfil counts, category bars, and metadata-only request logs.
+- **Streamable HTTP/SSE MCP proxy:** adds `unleak mcp --upstream <http://...> [--listen 127.0.0.1:4950]` sharing the exact JSON-RPC firewall engine (schema pinning, policy, Unicode strip, masking, exfil guard).
+- **Ecosystem integrations:** adds `install-hooks --agent git|cursor`, `.pre-commit-hooks.yaml`, and reusable GitHub Action (`action.yml`).
+- **Fuzzing & real bug fix:** adds `FuzzMaskString`, `FuzzCheckExfilSink`, and `FuzzMaskRestoreJSON`; fixed a real UTF-8 case-folding slice bounds panic in `internal/stream/exfil.go` using `lastIndexASCIIFold` (163k+ fuzz execs clean).
+- **CI modernization:** upgraded GitHub Actions workflows to Node 24 with `timeout-minutes: 10` and `ruby -c` formula checks.
+
 ## v1.1.0 - 2026-12-26
 
 - **Exfiltration sink guard v1.1:** blocks DNS exfiltration (`dig`/`nslookup`/`host`/`ping`), bash `/dev/tcp/` & `/dev/udp/` redirects, raw `nc`/`ncat`/`netcat`/`socat` sockets, HTML/CSS URL sinks (`<img src>`, `<a href>`, `url()`), and remote `git push`/`clone`/`scp`/`rsync` URLs with embedded credentials.

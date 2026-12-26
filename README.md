@@ -2,8 +2,10 @@
 
 Local secret, PII, and MCP firewall for AI coding agents. Keeps `.env` values, API keys, private keys, database DSNs, and optional PII off LLM provider servers while your agent keeps working normally. Single zero-dependency Go binary.
 
+[![GitHub Stars](https://img.shields.io/github/stars/Uhudsavasindankacanokcu2/unleak?style=flat&logo=github)](https://github.com/Uhudsavasindankacanokcu2/unleak/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/Uhudsavasindankacanokcu2/unleak/total?style=flat)](https://github.com/Uhudsavasindankacanokcu2/unleak/releases)
+[![Release](https://img.shields.io/github/v/release/Uhudsavasindankacanokcu2/unleak?style=flat)](https://github.com/Uhudsavasindankacanokcu2/unleak/releases)
 [![CI](https://github.com/Uhudsavasindankacanokcu2/unleak/actions/workflows/ci.yml/badge.svg)](https://github.com/Uhudsavasindankacanokcu2/unleak/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Uhudsavasindankacanokcu2/unleak)](https://github.com/Uhudsavasindankacanokcu2/unleak/releases)
 [![Go](https://img.shields.io/badge/go-1.22%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -235,6 +237,33 @@ What `unleak` does **not** protect against:
 - Non-text binary uploads (text and JSON payloads are inspected; binary payloads pass through).
 
 For security issues, see [SECURITY.md](SECURITY.md).
+
+## Common use cases
+
+- **Prevent AI coding agents from leaking `.env` secrets:** run Claude Code, Cursor, Codex, Gemini CLI, or OpenCode behind `unleak run` so API keys, JWTs, private keys, and database DSNs are swapped for cache-stable HMAC placeholders before leaving your machine.
+- **Protect stdio and Streamable HTTP/SSE MCP servers:** wrap MCP servers with `unleak mcp` to block mid-session tool-schema rug pulls (`--lockfile`), strip hidden Unicode prompt-injection runes, enforce allow/deny tool policies, and stop exfiltration sinks.
+- **Gate git commits and pull requests:** catch staged secrets with `unleak install-hooks --agent git` or `.pre-commit-hooks.yaml`, and scan repositories in GitHub Actions with SARIF 2.1.0 output.
+
+## Related zero-dependency security tools
+
+Install any tool via `brew tap Uhudsavasindankacanokcu2/tap`:
+
+| Tool | Purpose | Stack |
+| --- | --- | --- |
+| [unleak](https://github.com/Uhudsavasindankacanokcu2/unleak) | Local secret, PII, and stdio/HTTP MCP firewall for AI coding agents | Go (stdlib) |
+| [unphone](https://github.com/Uhudsavasindankacanokcu2/unphone) | CLI egress monitor, telemetry snitch, and encrypted DoH/DoT DNS sinkhole | Go (stdlib) |
+| [reproof](https://github.com/Uhudsavasindankacanokcu2/reproof) | Binary supply-chain diff & hardening verifier for ELF, Mach-O/Fat, PE | Rust (stdlib) |
+| [airghost](https://github.com/Uhudsavasindankacanokcu2/airghost) | Zero-root LAN, Tuya IoT, UPnP IGD, and hidden camera scanner | Go (stdlib) |
+
+## Star History
+
+<a href="https://star-history.com/#Uhudsavasindankacanokcu2/unleak&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Uhudsavasindankacanokcu2/unleak&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Uhudsavasindankacanokcu2/unleak&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Uhudsavasindankacanokcu2/unleak&type=Date" />
+ </picture>
+</a>
 
 ## License
 
