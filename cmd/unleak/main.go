@@ -44,6 +44,7 @@ Usage:
   unleak proxy [flags]                             Run standalone local proxy with hot reload
   unleak mcp [flags] -- <server> [args...]         Wrap stdio MCP server with JSON-RPC firewall
   unleak mcp --upstream <url> [--listen addr]      Proxy Streamable HTTP/SSE MCP server
+  unleak wrap-mcp [flags]                          Wrap/unwrap stdio servers in an mcp.json config
   unleak hook claude-code [flags]                  Claude Code PreToolUse/PostToolUse hook handler
   unleak install-hooks [flags]                     Install claude-code, cursor, or git pre-commit hooks
   unleak filter [flags]                            Stream-redact secrets from stdin to stdout
@@ -81,6 +82,8 @@ func main() {
 		err = cmdProxy(os.Args[2:])
 	case "mcp":
 		code, err = cmdMCP(os.Args[2:])
+	case "wrap-mcp":
+		err = cmdWrapMCP(os.Args[2:])
 	case "hook":
 		code, err = cmdHook(os.Args[2:])
 	case "install-hooks":
@@ -571,6 +574,41 @@ func cmdFilter(args []string) error {
 			return readErr
 		}
 	}
+}
+
+func cmdWrapMCP(args []string) error {
+	fset := flag.NewFlagSet("wrap-mcp", flag.ContinueOnError)
+	var cfgPath, client, lockfile string
+	var unwrap, dryRun bool
+	fset.StringVar(&cfgPath, "config", "", "path to mcp.json config file")
+	fset.StringVar(&client, "client", "local", "config preset: local (.mcp.json), cursor, or claude-desktop")
+	fset.StringVar(&lockfile, "lockfile", "", "pass --lockfile to wrapped unleak mcp invocations")
+	fset.BoolVar(&unwrap, "unwrap", false, "restore original command/args for wrapped servers")
+	fset.BoolVar(&dryRun, "dry-run", false, "print transformed JSON without writing file")
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	if cfgPath == "" {
+		p, err := mcp.DefaultMCPConfigPath(client)
+		if err != nil {
+			return err
+		}
+		cfgPath = p
+	}
+	res, err := mcp.WrapConfigFile(cfgPath, mcp.WrapConfigOptions{
+		Unwrap:   unwrap,
+		Lockfile: lockfile,
+	}, dryRun)
+	if err != nil {
+		return err
+	}
+	if dryRun {
+		fmt.Print(string(res.Output))
+		return nil
+	}
+	fmt.Printf("unleak wrap-mcp: %s (wrapped=%d unwrapped=%d skipped=%d)\n",
+		res.Path, len(res.Wrapped), len(res.Unwrapped), len(res.Skipped))
+	return nil
 }
 
 func cmdStats(args []string) error {

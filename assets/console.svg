@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 296" width="920" height="296">
+  <rect x="1" y="1" width="918" height="294" rx="12" fill="#0d101b" stroke="#2c3057" stroke-width="1.5"/>
+  <!-- Top bar mirroring /_unleak/ui -->
+  <rect x="1" y="1" width="918" height="42" rx="12" fill="#14182b"/>
+  <rect x="1" y="31" width="918" height="12" fill="#14182b"/>
+  <line x1="1" y1="43" x2="919" y2="43" stroke="#2c3057" stroke-width="1"/>
+  <text x="24" y="27" fill="#E2E8F0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13" font-weight="700">unleak · 127.0.0.1:4949/_unleak/ui</text>
+  <rect x="786" y="11" width="110" height="22" rx="11" fill="#112922" stroke="#10B981" stroke-width="1"/>
+  <text x="841" y="26" text-anchor="middle" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" font-weight="700">LIVE · 0 LEAKS</text>
+
+  <!-- 5 metric cards -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace">
+    <rect x="24" y="60" width="166" height="68" rx="8" fill="#14182b" stroke="#262b4a"/>
+    <text x="40" y="82" fill="#94A3B8" font-size="10.5">REQUESTS</text>
+    <text x="40" y="112" fill="#F8FAFC" font-size="24" font-weight="700">48</text>
+
+    <rect x="200" y="60" width="166" height="68" rx="8" fill="#14182b" stroke="#262b4a"/>
+    <text x="216" y="82" fill="#94A3B8" font-size="10.5">MASKED</text>
+    <text x="216" y="112" fill="#34D399" font-size="24" font-weight="700">14</text>
+
+    <rect x="376" y="60" width="166" height="68" rx="8" fill="#14182b" stroke="#262b4a"/>
+    <text x="392" y="82" fill="#94A3B8" font-size="10.5">RESTORED</text>
+    <text x="392" y="112" fill="#22D3EE" font-size="24" font-weight="700">13</text>
+
+    <rect x="552" y="60" width="166" height="68" rx="8" fill="#1e131b" stroke="#6B1D35"/>
+    <text x="568" y="82" fill="#FDA4AF" font-size="10.5">EXFIL BLOCKED</text>
+    <text x="568" y="112" fill="#F43F5E" font-size="24" font-weight="700">1</text>
+
+    <rect x="728" y="60" width="168" height="68" rx="8" fill="#14182b" stroke="#262b4a"/>
+    <text x="744" y="82" fill="#94A3B8" font-size="10.5">MCP SCHEMAS</text>
+    <text x="744" y="112" fill="#818CF8" font-size="24" font-weight="700">pinned</text>
+  </g>
+
+  <!-- Metadata-only log table -->
+  <rect x="24" y="144" width="872" height="128" rx="8" fill="#111524" stroke="#262b4a"/>
+  <text x="40" y="168" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5">RECENT EVENTS  (METADATA ONLY · RAW VALUES NEVER STORED)</text>
+  <line x1="24" y1="178" x2="896" y2="178" stroke="#222742"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5">
+    <text x="40" y="200" fill="#64748B">PROVIDER</text><text x="150" y="200" fill="#64748B">ROUTE</text><text x="355" y="200" fill="#64748B">MASK</text><text x="425" y="200" fill="#64748B">REST</text><text x="495" y="200" fill="#64748B">EXFIL</text><text x="570" y="200" fill="#64748B">CLASSES</text><text x="820" y="200" fill="#64748B">LAT</text>
+    <text x="40" y="226" fill="#CBD5E1">anthropic</text><text x="150" y="226" fill="#CBD5E1">POST /v1/messages</text><text x="355" y="226" fill="#34D399">4</text><text x="425" y="226" fill="#22D3EE">4</text><text x="495" y="226" fill="#64748B">0</text><text x="570" y="226" fill="#94A3B8">dotenv, stripe_key, dsn</text><text x="820" y="226" fill="#94A3B8">0.98ms</text>
+    <text x="40" y="252" fill="#CBD5E1">mcp-stdio</text><text x="150" y="252" fill="#CBD5E1">tools/call fs_write</text><text x="355" y="252" fill="#34D399">1</text><text x="425" y="252" fill="#64748B">0</text><text x="495" y="252" fill="#F43F5E" font-weight="700">1</text><text x="570" y="252" fill="#FDA4AF">[UNLEAK_EXFIL_BLOCKED] md_img</text><text x="820" y="252" fill="#94A3B8">0.14ms</text>
+  </g>
+</svg>

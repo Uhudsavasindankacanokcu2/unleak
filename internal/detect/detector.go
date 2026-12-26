@@ -640,6 +640,28 @@ func compileDefaultRules() []regexRule {
 			hints:    []string{"cio"},
 			re:       regexp.MustCompile(`\bcio[A-Za-z0-9]{32}\b`),
 		},
+		// Config & infrastructure keys (v1.3.0).
+		{
+			name:     "kube_client_key_data",
+			category: "kube_key",
+			hints:    []string{"client-key-data:"},
+			re:       regexp.MustCompile(`client-key-data:\s*([A-Za-z0-9+/]{40,}={0,2})`),
+			group:    1,
+		},
+		{
+			name:     "npmrc_auth_token",
+			category: "npm_token",
+			hints:    []string{"_authToken="},
+			re:       regexp.MustCompile(`_authToken=([A-Za-z0-9._\-]{20,})`),
+			group:    1,
+		},
+		{
+			name:     "wireguard_private_key",
+			category: "wireguard_key",
+			hints:    []string{"PrivateKey"},
+			re:       regexp.MustCompile(`PrivateKey\s*=\s*([A-Za-z0-9+/]{42,43}=)`),
+			group:    1,
+		},
 		// JWTs with validated base64url JSON header containing "alg".
 		{
 			name:     "jwt",

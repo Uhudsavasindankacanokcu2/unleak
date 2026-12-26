@@ -242,6 +242,44 @@ func TestV11ProviderTokens(t *testing.T) {
 	}
 }
 
+func TestV13InfraConfigRules(t *testing.T) {
+	v := vault.MustNew()
+	defer v.Close()
+	cfg := config.Default()
+	cfg.AutoDotEnv = false
+	cfg.MaskEntropy = false
+
+	d, _, err := New(v, cfg, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kubeVal := strings.Repeat("A", 44) + "=="
+	npmVal := "npm_" + strings.Repeat("b", 28)
+	wgVal := strings.Repeat("C", 43) + "="
+
+	input := strings.Join([]string{
+		"client-key-data: " + kubeVal,
+		"//registry.npmjs.org/:_auth" + "Token=" + npmVal,
+		"PrivateKey = " + wgVal,
+		"client-key-data: short",
+		"PrivateKey = not-a-wg-key",
+	}, "\n")
+
+	masked, findings := d.MaskString(input)
+	if len(findings) != 3 {
+		t.Fatalf("expected 3 v1.3 findings, got %d: %#v", len(findings), findings)
+	}
+	for _, leak := range []string{kubeVal, npmVal, wgVal} {
+		if strings.Contains(masked, leak) {
+			t.Errorf("v1.3 config secret leaked: %q", leak)
+		}
+	}
+	if !strings.Contains(masked, "client-key-data: short") {
+		t.Errorf("short non-secret should remain untouched")
+	}
+}
+
 func BenchmarkMaskRequest(b *testing.B) {
 	v := vault.MustNew()
 	defer v.Close()

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -47,6 +48,9 @@ jobs:
         run: |
           CGO_ENABLED=0 go build -trimpath -o unleak ./cmd/unleak
           ./unleak test
+          for p in README.md SECURITY.md CONTRIBUTING.md CHANGELOG.md Formula .github assets; do
+            ./unleak scan --exit-code "$p"
+          done
 
       - name: Check Homebrew formula syntax
         run: ruby -c Formula/unleak.rb
