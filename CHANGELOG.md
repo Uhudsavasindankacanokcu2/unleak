@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.0.0 - 2026-12-26
+
+Production release adding full deterministic protection across HTTP/SSE, MCP stdio, and Claude Code hooks:
+
+- Zero-dependency byte-level Aho-Corasick automaton (`internal/ac`) for single-pass `.env` matching (`44.12 us` for 500 patterns over 5 KB payloads).
+- Deterministic Exfiltration Sink Guard (`exfil_guard = true` by default) blocking secret restoration into markdown image/link URLs, raw external HTTP/HTTPS URLs, and outbound shell egress commands across chunk splits (`[UNLEAK_EXFIL_BLOCKED]`).
+- Stdio MCP JSON-RPC 2.0 firewall (`unleak mcp -- <server>`) with bidirectional secret masking and argument restoration, exfil sink blocking, hidden Unicode stripping, injection marker warnings, and SHA-256 tool-schema rug-pull pinning.
+- Deterministic Claude Code hook engine (`unleak hook claude-code`, `unleak install-hooks`) blocking shell commands that pair sensitive credential paths or `env`/`printenv` dumps with network tools, optional `Read` file protection (`--protect-files`), and `PostToolUse` output masking.
+- Lock-free hot reload (`atomic.Pointer[detect.Detector]` + `internal/watch`) automatically reloading `.env*` and `.unleak.toml` edits without dropping connections or clearing the session vault.
+- New CLI commands: `filter`, `stats` (with `--watch`), `doctor` (checks agents, `.env*` counts, `git ls-files` safety, upstream chains, daemon health), and `completion <bash|zsh|fish>`.
+- Expanded `unleak test` offline self-test covering HTTP/SSE proxy, exfil sink guard, MCP firewall, and Claude Code hook guard.
+- Added `Dockerfile` (`scratch` non-root), `Formula/unleak.rb`, `deploy/systemd/unleak.service`, and `deploy/launchd/com.unleak.proxy.plist`.
+
 ## v0.1.1 - 2026-12-26
 
 - Added lossless literal substring prefilters across detector rules and removed redundant double regex scans (`BenchmarkMaskRequest` improved from `4.01 ms` to `1.06 ms` on ~5 KB payloads; `unleak test` down from `10.7 ms` to `7.6 ms`).

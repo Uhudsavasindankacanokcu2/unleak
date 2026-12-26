@@ -1,0 +1,15 @@
+[Unit]
+Description=unleak local secret proxy for AI coding agents
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/unleak proxy --listen 127.0.0.1:4949
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
