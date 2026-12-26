@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 - 2026-12-26
+
+- Added path- and rule-scoped `[[allowlist_rules]]` (`paths`, `rules`, `pattern`) in `.unleak.toml` and `Detector.MaskStringForPath` so test fixtures and docs can be allowlisted without suppressing checks in production paths.
+- Added `unleak scan --history [--commits 50]` to audit added lines across recent git commits and multi-path `unleak scan <paths...>` support.
+- Hardened the exfiltration sink guard against JSON-escaped URLs (`https:\/\/...`) inside serialized tool calls and SSE deltas.
+- Added `wrap-mcp` and `audit-log` to shell completion scripts (`unleak completion bash|zsh|fish`) and switched CI to dogfood `./unleak scan --exit-code .` via repo `.unleak.toml`.
+
 ## 1.3.0 - 2026-12-26
 
 - Added `unleak wrap-mcp` (`--config`, `--client local|cursor|claude-desktop`, `--lockfile`, `--unwrap`, `--dry-run`) to idempotently wrap stdio entries in standard `mcp.json` configs through `unleak mcp --`.

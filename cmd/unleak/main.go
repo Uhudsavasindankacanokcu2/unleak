@@ -48,7 +48,7 @@ Usage:
   unleak hook claude-code [flags]                  Claude Code PreToolUse/PostToolUse hook handler
   unleak install-hooks [flags]                     Install claude-code, cursor, or git pre-commit hooks
   unleak filter [flags]                            Stream-redact secrets from stdin to stdout
-  unleak scan [flags] [path|-]                     Audit files, staged git diff, or stdin
+  unleak scan [flags] [paths...|-]                 Audit files, staged diff, git history, or stdin
   unleak audit-log <file.jsonl>                    Summarize metadata-only JSONL audit log
   unleak stats [flags]                             Display live metrics from running proxy
   unleak doctor                                    Check environment, .env hygiene, and git safety
@@ -782,7 +782,7 @@ func cmdCompletion(args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: unleak completion <bash|zsh|fish>")
 	}
-	cmds := "run proxy mcp hook install-hooks filter scan audit-log stats doctor env completion test version help"
+	cmds := "run proxy mcp wrap-mcp hook install-hooks filter scan audit-log stats doctor env completion test version help"
 	switch args[0] {
 	case "bash":
 		fmt.Printf(`_unleak_complete() {
@@ -800,11 +800,13 @@ _unleak() {
   subcommands=(
     'run:Start ephemeral proxy and wrap agent'
     'proxy:Run standalone local proxy'
-    'mcp:Wrap stdio MCP server with JSON-RPC firewall'
+    'mcp:Wrap stdio or HTTP/SSE MCP server with JSON-RPC firewall'
+    'wrap-mcp:Wrap or unwrap stdio servers in an mcp.json config'
     'hook:Claude Code hook handler'
-    'install-hooks:Merge hooks into Claude Code settings'
+    'install-hooks:Install Claude Code, Cursor, or git pre-commit hooks'
     'filter:Stream-redact secrets from stdin to stdout'
-    'scan:Audit files or stdin for secrets'
+    'scan:Audit files, staged diff, git history, or stdin for secrets'
+    'audit-log:Summarize metadata-only JSONL audit log'
     'stats:Display live proxy metrics'
     'doctor:Check workspace and git hygiene'
     'env:Print shell exports for proxy mode'
@@ -845,28 +847,32 @@ func cmdScan(args []string) (int, error) {
 	var asJSON bool
 	var asSARIF bool
 	var staged bool
+	var history bool
+	var commits int
 	var exitCode bool
 	registerCommonFlags(fset, &cf)
 	fset.BoolVar(&asJSON, "json", false, "output JSON report")
 	fset.BoolVar(&asSARIF, "sarif", false, "output SARIF 2.1.0 report")
 	fset.BoolVar(&staged, "staged", false, "scan only added lines from git diff --cached")
+	fset.BoolVar(&history, "history", false, "scan added lines across recent git commits")
+	fset.IntVar(&commits, "commits", 50, "maximum number of commits to inspect with --history")
 	fset.BoolVar(&exitCode, "exit-code", false, "exit 1 when findings are detected")
 	if err := fset.Parse(args); err != nil {
 		return 2, err
 	}
 
-	target := "."
-	if fset.NArg() > 0 {
-		target = fset.Arg(0)
+	targets := fset.Args()
+	if len(targets) == 0 {
+		targets = []string{"."}
 	}
 
 	wd, _ := os.Getwd()
 	baseDir := wd
-	if target != "-" {
-		if info, err := os.Stat(target); err == nil && info.IsDir() {
-			baseDir = target
+	if len(targets) == 1 && targets[0] != "-" {
+		if info, err := os.Stat(targets[0]); err == nil && info.IsDir() {
+			baseDir = targets[0]
 		} else if err == nil {
-			baseDir = filepath.Dir(target)
+			baseDir = filepath.Dir(targets[0])
 		}
 	}
 
@@ -893,7 +899,7 @@ func cmdScan(args []string) (int, error) {
 			if bytes.IndexByte([]byte(line), 0) >= 0 {
 				return nil // skip binary content
 			}
-			_, found := d.MaskString(line)
+			_, found := d.MaskStringForPath(name, line)
 			for _, f := range found {
 				report.Findings = append(report.Findings, scanFinding{
 					File:        name,
@@ -943,7 +949,7 @@ func cmdScan(args []string) (int, error) {
 			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
 				curLine++
 				content := line[1:]
-				_, found := d.MaskString(content)
+				_, found := d.MaskStringForPath(curFile, content)
 				for _, f := range found {
 					report.Findings = append(report.Findings, scanFinding{
 						File:        curFile,
@@ -955,55 +961,77 @@ func cmdScan(args []string) (int, error) {
 				}
 			}
 		}
-	} else if target == "-" {
+	} else if history {
+		if commits <= 0 {
+			commits = 50
+		}
+		cmd := exec.Command("git", "-C", baseDir, "log", "-p", "-U0", "-n", fmt.Sprintf("%d", commits), "--no-color")
+		out, err := cmd.Output()
+		if err != nil {
+			return 1, fmt.Errorf("git log --history: %w", err)
+		}
+		scanGitHistoryDiff(out, d, &report)
+	} else if len(targets) == 1 && targets[0] == "-" {
 		if err := scanReader("<stdin>", os.Stdin); err != nil {
 			return 1, err
 		}
 	} else {
-		info, err := os.Stat(target)
-		if err != nil {
-			return 1, err
-		}
-		if !info.IsDir() {
-			f, err := os.Open(target)
+		for _, target := range targets {
+			if target == "-" {
+				if err := scanReader("<stdin>", os.Stdin); err != nil {
+					return 1, err
+				}
+				continue
+			}
+			info, err := os.Stat(target)
 			if err != nil {
 				return 1, err
 			}
-			err = scanReader(target, f)
-			_ = f.Close()
-			if err != nil {
-				return 1, err
-			}
-		} else {
-			err := filepath.WalkDir(target, func(path string, de fs.DirEntry, werr error) error {
-				if werr != nil {
-					return nil
-				}
-				name := de.Name()
-				if de.IsDir() {
-					switch name {
-					case ".git", "node_modules", "vendor", "dist", "build", ".next", "target", "__pycache__":
-						return filepath.SkipDir
-					}
-					return nil
-				}
-				if fi, err := de.Info(); err != nil || !fi.Mode().IsRegular() || fi.Size() > 2<<20 {
-					return nil
-				}
-				f, err := os.Open(path)
+			if !info.IsDir() {
+				f, err := os.Open(target)
 				if err != nil {
-					return nil
+					return 1, err
 				}
-				rel, _ := filepath.Rel(target, path)
-				if rel == "" {
-					rel = path
+				rel := target
+				if r, rerr := filepath.Rel(baseDir, target); rerr == nil && !strings.HasPrefix(r, "..") {
+					rel = r
 				}
-				serr := scanReader(rel, f)
+				err = scanReader(rel, f)
 				_ = f.Close()
-				return serr
-			})
-			if err != nil {
-				return 1, err
+				if err != nil {
+					return 1, err
+				}
+			} else {
+				err := filepath.WalkDir(target, func(path string, de fs.DirEntry, werr error) error {
+					if werr != nil {
+						return nil
+					}
+					name := de.Name()
+					if de.IsDir() {
+						switch name {
+						case ".git", "node_modules", "vendor", "dist", "build", ".next", "target", "__pycache__":
+							return filepath.SkipDir
+						}
+						return nil
+					}
+					if fi, err := de.Info(); err != nil || !fi.Mode().IsRegular() || fi.Size() > 2<<20 {
+						return nil
+					}
+					f, err := os.Open(path)
+					if err != nil {
+						return nil
+					}
+					rel, _ := filepath.Rel(target, path)
+					if rel == "" {
+						rel = path
+					}
+					serr := scanReader(rel, f)
+					_ = f.Close()
+					return serr
+				})
+				if err != nil {
+					return 1, err
+				}
 			}
 		}
 	}
@@ -1058,6 +1086,67 @@ func cmdScan(args []string) (int, error) {
 		return 1, nil
 	}
 	return 0, nil
+}
+
+func scanGitHistoryDiff(diff []byte, d *detect.Detector, report *scanReport) {
+	var curSHA, curFile string
+	curLine := 0
+	seen := make(map[string]bool)
+	sc := bufio.NewScanner(bytes.NewReader(diff))
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "commit ") {
+			sha := strings.TrimSpace(strings.TrimPrefix(line, "commit "))
+			if len(sha) > 8 {
+				sha = sha[:8]
+			}
+			curSHA = sha
+			curFile = ""
+			curLine = 0
+			continue
+		}
+		if strings.HasPrefix(line, "+++ b/") {
+			curFile = strings.TrimPrefix(line, "+++ b/")
+			key := curSHA + ":" + curFile
+			if !seen[key] {
+				seen[key] = true
+				report.FilesScanned++
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "@@ ") {
+			if plus := strings.Index(line, "+"); plus >= 0 {
+				rest := line[plus+1:]
+				if sp := strings.IndexAny(rest, ", "); sp >= 0 {
+					rest = rest[:sp]
+				}
+				var n int
+				if _, err := fmt.Sscanf(rest, "%d", &n); err == nil {
+					curLine = n - 1
+				}
+			}
+			continue
+		}
+		if curFile != "" && strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			curLine++
+			content := line[1:]
+			_, found := d.MaskStringForPath(curFile, content)
+			for _, f := range found {
+				loc := curFile
+				if curSHA != "" {
+					loc = curSHA + ":" + curFile
+				}
+				report.Findings = append(report.Findings, scanFinding{
+					File:        loc,
+					Line:        curLine,
+					Rule:        f.Rule,
+					Category:    f.Category,
+					Placeholder: f.Placeholder,
+				})
+			}
+		}
+	}
 }
 
 func maxInt(a, b int) int {

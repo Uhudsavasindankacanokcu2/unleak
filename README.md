@@ -25,7 +25,7 @@ Stripping secrets with `[REDACTED]` breaks tool calls and ruins prompt caching w
 1. **HTTP/SSE proxy (`unleak run` / `unleak proxy`):** swaps secrets with deterministic HMAC-SHA256 placeholders preserving shape (`sk_live_`, `AKIA`, `ghp_`, JWT headers, PEM markers, DSN host/port/db). Restores placeholders across arbitrary SSE chunk splits for Anthropic, OpenAI Chat/Responses, and Gemini. Atomic `.env*` and `.unleak.toml` hot reload keeps the session vault intact.
 2. **Exfiltration sink guard:** maintains a rolling 256-byte window across chunks and blocks restoring secrets into markdown image/link URLs, raw external HTTP/HTTPS URLs, HTML/CSS URL sinks, DNS commands (`dig`/`nslookup`), bash `/dev/tcp/`, `nc`/`socat`, or credential-bearing remote URLs (`[UNLEAK_EXFIL_BLOCKED]`).
 3. **MCP firewall (`unleak mcp` & `unleak wrap-mcp`):** wraps stdio or Streamable HTTP/SSE MCP servers. Masks `tools/call`, `resources/read`, and `prompts/get` output, restores vault tokens inside arguments (with exfil checks), strips hidden bidi/zero-width/tag Unicode, pins tool schemas by SHA-256 (`--lockfile`), and enforces `--allow-tool` / `--deny-tool`. Use `unleak wrap-mcp` to wrap or `--unwrap` existing `mcp.json` configs idempotently.
-4. **Hooks & scanner (`unleak hook claude-code`, `unleak scan`):** deterministic `PreToolUse` / `PostToolUse` guardrails (exit `2` on credential + egress combinations, optional `--protect-files`), plus staged git diff and SARIF 2.1.0 scanning.
+4. **Hooks & scanner (`unleak hook claude-code`, `unleak scan`):** deterministic `PreToolUse` / `PostToolUse` guardrails (exit `2` on credential + egress combinations, optional `--protect-files`), plus staged git diff, git history (`--history --commits 50`), SARIF 2.1.0, and path-scoped `[[allowlist_rules]]` scanning.
 
 <p align="center">
   <img src="assets/console.svg" alt="unleak localhost firewall console preview at /_unleak/ui" width="880">
@@ -69,6 +69,11 @@ unleak mcp --upstream http://127.0.0.1:9000/mcp --listen 127.0.0.1:4950
 unleak install-hooks --agent git
 unleak install-hooks --agent claude-code --protect-files
 
+# Audit working tree, staged diff, or recent git history
+unleak scan --exit-code .
+unleak scan --staged --exit-code
+unleak scan --history --commits 50 --sarif
+
 # Offline verification and environment check
 unleak test
 unleak doctor
@@ -77,7 +82,7 @@ unleak doctor
 ## GitHub Action & pre-commit
 
 ```yaml
-- uses: Uhudsavasindankacanokcu2/unleak@v1.3.0
+- uses: Uhudsavasindankacanokcu2/unleak@v1.4.0
   with:
     path: .
     sarif-out: unleak.sarif
@@ -87,7 +92,7 @@ unleak doctor
 ```yaml
 repos:
   - repo: https://github.com/Uhudsavasindankacanokcu2/unleak
-    rev: v1.3.0
+    rev: v1.4.0
     hooks:
       - id: unleak-scan
 ```

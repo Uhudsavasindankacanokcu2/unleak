@@ -33,6 +33,14 @@ type CustomRule struct {
 	Placeholder string
 }
 
+// ScopedAllowRule suppresses detections only when a scanned file path, rule
+// name, and/or matched value satisfy the configured predicates.
+type ScopedAllowRule struct {
+	Paths   []string
+	Rules   []string
+	Pattern string
+}
+
 // Config controls detection, vault formatting, proxy routing, and audit output.
 type Config struct {
 	ListenAddr          string
@@ -52,6 +60,7 @@ type Config struct {
 	AuditFile           string
 	AuditMaxEntries     int
 	Allowlist           []string
+	AllowlistRules      []ScopedAllowRule
 	Upstreams           map[string]string
 	DefaultUpstream     string
 	Rules               []CustomRule
@@ -139,12 +148,19 @@ func (c *Config) LoadFile(path string) error {
 
 	var section string
 	var currentRule *CustomRule
+	var currentAllow *ScopedAllowRule
 	flushRule := func() {
 		if currentRule != nil {
 			if currentRule.Name != "" || currentRule.Pattern != "" {
 				c.Rules = append(c.Rules, *currentRule)
 			}
 			currentRule = nil
+		}
+		if currentAllow != nil {
+			if len(currentAllow.Paths) > 0 || len(currentAllow.Rules) > 0 || currentAllow.Pattern != "" {
+				c.AllowlistRules = append(c.AllowlistRules, *currentAllow)
+			}
+			currentAllow = nil
 		}
 	}
 
@@ -165,6 +181,9 @@ func (c *Config) LoadFile(path string) error {
 			case "rules":
 				section = "rules"
 				currentRule = &CustomRule{Category: "custom"}
+			case "allowlist_rules":
+				section = "allowlist_rules"
+				currentAllow = &ScopedAllowRule{}
 			default:
 				return fmt.Errorf("%s:%d: unsupported array table [[%s]]", path, lineNo, name)
 			}
@@ -189,6 +208,14 @@ func (c *Config) LoadFile(path string) error {
 		}
 		key := strings.TrimSpace(line[:eq])
 		rawVal := strings.TrimSpace(line[eq+1:])
+		for strings.HasPrefix(rawVal, "[") && !strings.HasSuffix(rawVal, "]") && scanner.Scan() {
+			lineNo++
+			cont := strings.TrimSpace(stripTOMLComment(scanner.Text()))
+			if cont == "" {
+				continue
+			}
+			rawVal += " " + cont
+		}
 
 		switch section {
 		case "upstreams":
@@ -213,6 +240,29 @@ func (c *Config) LoadFile(path string) error {
 				currentRule.Placeholder = val
 			default:
 				return fmt.Errorf("%s:%d: unknown rule key %q", path, lineNo, key)
+			}
+		case "allowlist_rules":
+			switch key {
+			case "paths":
+				vals, err := parseTOMLStringArray(rawVal)
+				if err != nil {
+					return fmt.Errorf("%s:%d: allowlist_rules.paths: %w", path, lineNo, err)
+				}
+				currentAllow.Paths = vals
+			case "rules":
+				vals, err := parseTOMLStringArray(rawVal)
+				if err != nil {
+					return fmt.Errorf("%s:%d: allowlist_rules.rules: %w", path, lineNo, err)
+				}
+				currentAllow.Rules = vals
+			case "pattern":
+				val, err := parseTOMLString(rawVal)
+				if err != nil {
+					return fmt.Errorf("%s:%d: allowlist_rules.pattern: %w", path, lineNo, err)
+				}
+				currentAllow.Pattern = val
+			default:
+				return fmt.Errorf("%s:%d: unknown allowlist_rules key %q", path, lineNo, key)
 			}
 		default:
 			if err := c.setTopLevel(key, rawVal); err != nil {

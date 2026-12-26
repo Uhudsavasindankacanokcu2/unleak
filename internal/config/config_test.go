@@ -126,3 +126,34 @@ func TestLoadInvalidTOML(t *testing.T) {
 		t.Fatalf("expected error for unknown key")
 	}
 }
+
+func TestLoadScopedAllowlistRules(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".unleak.toml")
+	content := `
+[[allowlist_rules]]
+paths = ["*_test.go", "testdata/**"]
+rules = ["stripe_secret_key", "aws_access_key_id"]
+pattern = "EXAMPLE|SelfTest"
+
+[[allowlist_rules]]
+paths = ["docs/*.md"]
+rules = ["jwt"]
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path, dir)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if len(cfg.AllowlistRules) != 2 {
+		t.Fatalf("expected 2 allowlist_rules, got %d", len(cfg.AllowlistRules))
+	}
+	if len(cfg.AllowlistRules[0].Paths) != 2 || cfg.AllowlistRules[0].Paths[1] != "testdata/**" {
+		t.Fatalf("paths mismatch: %#v", cfg.AllowlistRules[0].Paths)
+	}
+	if len(cfg.AllowlistRules[0].Rules) != 2 || cfg.AllowlistRules[0].Pattern != "EXAMPLE|SelfTest" {
+		t.Fatalf("rule/pattern mismatch: %#v", cfg.AllowlistRules[0])
+	}
+}

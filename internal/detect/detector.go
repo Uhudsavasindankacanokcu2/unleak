@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -44,6 +46,12 @@ func hasAnyHint(s string, hints []string) bool {
 	return false
 }
 
+type scopedAllowRule struct {
+	paths   []string
+	rules   map[string]bool
+	pattern *regexp.Regexp
+}
+
 // Detector applies literal dotenv rules, regex rules, entropy-checked secret
 // assignments, and optional PII rules, storing masked values inside Vault.
 type Detector struct {
@@ -54,6 +62,7 @@ type Detector struct {
 	piiRules         []regexRule
 	entropyRule      *regexp.Regexp
 	allowlist        []*regexp.Regexp
+	scopedAllow      []scopedAllowRule
 	maskPII          bool
 	maskHosts        bool
 	maskEntropy      bool
@@ -85,6 +94,28 @@ func New(v *vault.Vault, cfg config.Config, baseDir string) (*Detector, int, err
 			return nil, 0, fmt.Errorf("invalid allowlist pattern %q: %w", pat, err)
 		}
 		d.allowlist = append(d.allowlist, re)
+	}
+
+	for i, sr := range cfg.AllowlistRules {
+		compiled := scopedAllowRule{
+			paths: sr.Paths,
+		}
+		if len(sr.Rules) > 0 {
+			compiled.rules = make(map[string]bool, len(sr.Rules))
+			for _, rn := range sr.Rules {
+				compiled.rules[strings.ToLower(strings.TrimSpace(rn))] = true
+			}
+		}
+		if sr.Pattern != "" {
+			re, err := regexp.Compile(sr.Pattern)
+			if err != nil {
+				return nil, 0, fmt.Errorf("invalid allowlist_rules[%d] pattern %q: %w", i, sr.Pattern, err)
+			}
+			compiled.pattern = re
+		}
+		if len(compiled.paths) > 0 || len(compiled.rules) > 0 || compiled.pattern != nil {
+			d.scopedAllow = append(d.scopedAllow, compiled)
+		}
 	}
 
 	for _, cr := range cfg.Rules {
@@ -156,9 +187,101 @@ func (d *Detector) isAllowed(s string) bool {
 	return false
 }
 
+func (d *Detector) isAllowedFor(filePath, ruleName, val string) bool {
+	if d.isAllowed(val) {
+		return true
+	}
+	if len(d.scopedAllow) == 0 {
+		return false
+	}
+	normPath := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(filePath)), "./")
+	ruleKey := strings.ToLower(ruleName)
+	for _, sr := range d.scopedAllow {
+		if len(sr.paths) > 0 {
+			if normPath == "" || !matchAnyPathGlob(sr.paths, normPath) {
+				continue
+			}
+		}
+		if len(sr.rules) > 0 && !sr.rules[ruleKey] {
+			continue
+		}
+		if sr.pattern != nil && !sr.pattern.MatchString(val) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func matchAnyPathGlob(patterns []string, normPath string) bool {
+	base := path.Base(normPath)
+	for _, raw := range patterns {
+		p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./")
+		if p == "" {
+			continue
+		}
+		if strings.Contains(p, "**") {
+			if matchDoublestar(p, normPath) {
+				return true
+			}
+			continue
+		}
+		if ok, _ := path.Match(p, normPath); ok {
+			return true
+		}
+		if !strings.Contains(p, "/") {
+			if ok, _ := path.Match(p, base); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchDoublestar(pattern, target string) bool {
+	parts := strings.Split(pattern, "**")
+	if len(parts) == 2 {
+		prefix := strings.TrimSuffix(parts[0], "/")
+		suffix := strings.TrimPrefix(parts[1], "/")
+		if prefix != "" && normPathHasPrefix(target, prefix) == false {
+			return false
+		}
+		if suffix == "" {
+			return true
+		}
+		if ok, _ := path.Match(suffix, path.Base(target)); ok && !strings.Contains(suffix, "/") {
+			return true
+		}
+		if strings.HasSuffix(target, "/"+suffix) || target == suffix {
+			return true
+		}
+		// Try suffix match against every trailing path slice.
+		segs := strings.Split(target, "/")
+		for i := range segs {
+			tail := strings.Join(segs[i:], "/")
+			if ok, _ := path.Match(suffix, tail); ok {
+				return true
+			}
+		}
+		return false
+	}
+	ok, _ := path.Match(strings.ReplaceAll(pattern, "**", "*"), target)
+	return ok
+}
+
+func normPathHasPrefix(target, prefix string) bool {
+	return target == prefix || strings.HasPrefix(target, prefix+"/")
+}
+
 // MaskString replaces detected secrets (and optional PII) in s with
 // deterministic session placeholders from the vault.
 func (d *Detector) MaskString(s string) (string, []Finding) {
+	return d.MaskStringForPath("", s)
+}
+
+// MaskStringForPath behaves like MaskString while applying any path-scoped
+// [[allowlist_rules]] entries against filePath.
+func (d *Detector) MaskStringForPath(filePath, s string) (string, []Finding) {
 	if len(s) < 6 {
 		return s, nil
 	}
@@ -170,7 +293,7 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 	if d.acMatcher != nil {
 		var matches []ac.Match
 		out, matches = d.acMatcher.ReplaceAll(out, func(p ac.Pattern) string {
-			if d.isAllowed(p.Value) {
+			if d.isAllowedFor(filePath, p.Rule, p.Value) {
 				return ""
 			}
 			return d.vault.Tokenize(p.Category, p.Value)
@@ -202,7 +325,7 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 			continue
 		}
 		if r.category == "dsn_full" {
-			out = d.maskDSN(out, r.name, r.re, &findings)
+			out = d.maskDSN(filePath, out, r.name, r.re, &findings)
 			continue
 		}
 		out = r.re.ReplaceAllStringFunc(out, func(match string) string {
@@ -214,7 +337,7 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 				}
 				start, end := sub[r.group*2], sub[r.group*2+1]
 				target = match[start:end]
-				if d.isAllowed(target) || (r.validate != nil && !r.validate(target)) {
+				if d.isAllowedFor(filePath, r.name, target) || (r.validate != nil && !r.validate(target)) {
 					return match
 				}
 				tok := d.vault.TokenizeWithPrefix(r.category, target, r.placeholder)
@@ -226,7 +349,7 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 				return match[:start] + tok + match[end:]
 			}
 
-			if d.isAllowed(target) || (r.validate != nil && !r.validate(target)) {
+			if d.isAllowedFor(filePath, r.name, target) || (r.validate != nil && !r.validate(target)) {
 				return match
 			}
 			tok := d.vault.TokenizeWithPrefix(r.category, target, r.placeholder)
@@ -248,7 +371,7 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 			}
 			start, end := sub[2], sub[3]
 			val := match[start:end]
-			if d.isAllowed(val) || isLikelyPlaceholder(val) {
+			if d.isAllowedFor(filePath, "high_entropy_assignment", val) || isLikelyPlaceholder(val) {
 				return match
 			}
 			if ShannonEntropy(val) < d.entropyThreshold {
@@ -281,7 +404,7 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 					}
 					start, end := sub[r.group*2], sub[r.group*2+1]
 					target := match[start:end]
-					if d.isAllowed(target) || (r.validate != nil && !r.validate(target)) {
+					if d.isAllowedFor(filePath, r.name, target) || (r.validate != nil && !r.validate(target)) {
 						return match
 					}
 					tok := d.vault.Tokenize(r.category, target)
@@ -292,7 +415,7 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 					})
 					return match[:start] + tok + match[end:]
 				}
-				if d.isAllowed(match) || (r.validate != nil && !r.validate(match)) {
+				if d.isAllowedFor(filePath, r.name, match) || (r.validate != nil && !r.validate(match)) {
 					return match
 				}
 				tok := d.vault.Tokenize(r.category, match)
@@ -309,7 +432,7 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 	return out, findings
 }
 
-func (d *Detector) maskDSN(s, ruleName string, re *regexp.Regexp, findings *[]Finding) string {
+func (d *Detector) maskDSN(filePath, s, ruleName string, re *regexp.Regexp, findings *[]Finding) string {
 	return re.ReplaceAllStringFunc(s, func(match string) string {
 		// Group 1 is scheme://, Group 2 is userinfo (without @), Group 3 is host.
 		sub := re.FindStringSubmatchIndex(match)
@@ -318,7 +441,7 @@ func (d *Detector) maskDSN(s, ruleName string, re *regexp.Regexp, findings *[]Fi
 		}
 		userStart, userEnd := sub[4], sub[5]
 		userInfo := match[userStart:userEnd]
-		if d.isAllowed(userInfo) {
+		if d.isAllowedFor(filePath, ruleName, userInfo) {
 			return match
 		}
 
@@ -338,7 +461,7 @@ func (d *Detector) maskDSN(s, ruleName string, re *regexp.Regexp, findings *[]Fi
 			adjEnd := hostEnd + delta
 			if adjStart >= 0 && adjEnd <= len(replaced) {
 				host := replaced[adjStart:adjEnd]
-				if host != "localhost" && host != "127.0.0.1" && !d.isAllowed(host) {
+				if host != "localhost" && host != "127.0.0.1" && !d.isAllowedFor(filePath, ruleName+"_host", host) {
 					hostTok := d.vault.Tokenize("dsn_host", host)
 					*findings = append(*findings, Finding{
 						Rule:        ruleName + "_host",

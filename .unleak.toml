@@ -1,0 +1,19 @@
+# Repository-scoped allowlist for unleak's own synthetic self-test fixtures.
+# Every rule below is restricted to test files or cmd/unleak/main.go's offline
+# `unleak test` harness so production source files stay strictly audited.
+
+[[allowlist_rules]]
+paths = ["*_test.go"]
+rules = [
+  "jwt",
+  "stripe_secret_key",
+  "azure_sas_signature",
+  "connection_dsn",
+  "auth_bearer_header",
+  "pem_private_key"
+]
+
+[[allowlist_rules]]
+paths = ["cmd/unleak/main.go"]
+rules = ["jwt", "connection_dsn"]
+pattern = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9|appuser:s3cr3tPass123|^%s$"

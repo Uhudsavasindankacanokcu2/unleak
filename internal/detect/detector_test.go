@@ -280,6 +280,56 @@ func TestV13InfraConfigRules(t *testing.T) {
 	}
 }
 
+func TestScopedAllowlistRules(t *testing.T) {
+	v := vault.MustNew()
+	defer v.Close()
+
+	cfg := config.Default()
+	cfg.AutoDotEnv = false
+	cfg.AllowlistRules = []config.ScopedAllowRule{
+		{
+			Paths: []string{"*_test.go", "testdata/**"},
+			Rules: []string{"stripe_secret_key"},
+		},
+		{
+			Paths:   []string{"docs/*.md"},
+			Pattern: "EXAMPLE",
+		},
+	}
+
+	d, _, err := New(v, cfg, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stripe := "sk_" + "live_51ScopedAllowTestKey999999"
+	aws := "AKIA" + "IOSFODNN7EXAMPLE"
+
+	// Test file allows stripe_secret_key, still blocks aws_access_key_id.
+	_, f1 := d.MaskStringForPath("internal/pay/pay_test.go", "s="+stripe+" a="+aws)
+	if len(f1) != 1 || f1[0].Rule != "aws_access_key_id" {
+		t.Fatalf("expected only aws_access_key_id in pay_test.go, got %#v", f1)
+	}
+
+	// Non-test file flags stripe_secret_key.
+	_, f2 := d.MaskStringForPath("internal/pay/pay.go", "s="+stripe)
+	if len(f2) != 1 || f2[0].Rule != "stripe_secret_key" {
+		t.Fatalf("expected stripe_secret_key in pay.go, got %#v", f2)
+	}
+
+	// Nested testdata/** path matches.
+	_, f3 := d.MaskStringForPath("testdata/fixtures/sample.txt", "s="+stripe)
+	if len(f3) != 0 {
+		t.Fatalf("expected testdata fixture allowed, got %#v", f3)
+	}
+
+	// docs/*.md allows EXAMPLE pattern.
+	_, f4 := d.MaskStringForPath("docs/guide.md", "a="+aws)
+	if len(f4) != 0 {
+		t.Fatalf("expected EXAMPLE aws key allowed in docs/guide.md, got %#v", f4)
+	}
+}
+
 func BenchmarkMaskRequest(b *testing.B) {
 	v := vault.MustNew()
 	defer v.Close()

