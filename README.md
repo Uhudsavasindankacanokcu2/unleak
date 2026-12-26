@@ -12,7 +12,7 @@ Local secret, PII, and MCP firewall for AI coding agents. Replaces `.env` values
 [![Go](https://img.shields.io/badge/go-1.22%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Security advisories](https://github.com/Uhudsavasindankacanokcu2/unleak/security/advisories/new) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
+[Security advisories](https://github.com/Uhudsavasindankacanokcu2/unleak/security/advisories/new) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Sponsor](https://github.com/sponsors/Uhudsavasindankacanokcu2)
 
 <p align="center">
   <img src="assets/terminal.svg" alt="Verbatim unleak test output and wrap-mcp dry-run" width="880">
