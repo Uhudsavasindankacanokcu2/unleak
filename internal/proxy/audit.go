@@ -17,6 +17,7 @@ type AuditEntry struct {
 	Status       int       `json:"status"`
 	Masked       int       `json:"masked"`
 	Restored     int       `json:"restored"`
+	ExfilBlocked int       `json:"exfil_blocked,omitempty"`
 	Rules        []string  `json:"rules,omitempty"`
 	Placeholders []string  `json:"placeholders,omitempty"`
 	LatencyUS    int64     `json:"latency_us"`

@@ -24,6 +24,8 @@ type Stats struct {
 	Requests       int64            `json:"requests"`
 	MaskedTotal    int64            `json:"masked_total"`
 	RestoredTotal  int64            `json:"restored_total"`
+	ExfilBlocked   int64            `json:"exfil_blocked"`
+	ReloadCount    int64            `json:"reload_count"`
 	VaultEntries   int              `json:"vault_entries"`
 	DotEnvFiles    int              `json:"dotenv_files"`
 	DotEnvSecrets  int              `json:"dotenv_secrets"`
@@ -36,13 +38,15 @@ type Stats struct {
 type Server struct {
 	cfg           config.Config
 	vault         *vault.Vault
-	detector      *detect.Detector
+	detector      atomic.Pointer[detect.Detector]
 	audit         *AuditLog
 	client        *http.Client
-	dotEnvFiles   int
+	dotEnvFiles   atomic.Int64
 	requests      atomic.Int64
 	maskedTotal   atomic.Int64
 	restoredTotal atomic.Int64
+	exfilBlocked  atomic.Int64
+	reloadCount   atomic.Int64
 
 	catMu      sync.Mutex
 	byCategory map[string]int64
@@ -68,15 +72,24 @@ func New(cfg config.Config, v *vault.Vault, d *detect.Detector, dotEnvFiles int)
 		// we also set Accept-Encoding: identity on upstream requests.
 		DisableCompression: false,
 	}
-	return &Server{
-		cfg:         cfg,
-		vault:       v,
-		detector:    d,
-		audit:       audit,
-		client:      &http.Client{Transport: tr},
-		dotEnvFiles: dotEnvFiles,
-		byCategory:  make(map[string]int64),
-	}, nil
+	s := &Server{
+		cfg:        cfg,
+		vault:      v,
+		audit:      audit,
+		client:     &http.Client{Transport: tr},
+		byCategory: make(map[string]int64),
+	}
+	s.detector.Store(d)
+	s.dotEnvFiles.Store(int64(dotEnvFiles))
+	return s, nil
+}
+
+// SwapDetector atomically installs a newly built Detector without dropping
+// active connections or clearing the session Vault.
+func (s *Server) SwapDetector(d *detect.Detector, dotEnvFiles int) {
+	s.detector.Store(d)
+	s.dotEnvFiles.Store(int64(dotEnvFiles))
+	s.reloadCount.Add(1)
 }
 
 // Close releases audit log resources. Caller owns vault lifecycle.
@@ -93,13 +106,20 @@ func (s *Server) Stats(recentLimit int) Stats {
 	}
 	s.catMu.Unlock()
 
+	dotEnvSecrets := 0
+	if d := s.detector.Load(); d != nil {
+		dotEnvSecrets = d.DotEnvCount()
+	}
+
 	return Stats{
 		Requests:       s.requests.Load(),
 		MaskedTotal:    s.maskedTotal.Load(),
 		RestoredTotal:  s.restoredTotal.Load(),
+		ExfilBlocked:   s.exfilBlocked.Load(),
+		ReloadCount:    s.reloadCount.Load(),
 		VaultEntries:   s.vault.Len(),
-		DotEnvFiles:    s.dotEnvFiles,
-		DotEnvSecrets:  s.detector.DotEnvCount(),
+		DotEnvFiles:    int(s.dotEnvFiles.Load()),
+		DotEnvSecrets:  dotEnvSecrets,
 		ByCategory:     cats,
 		RecentRequests: s.audit.Recent(recentLimit),
 	}
@@ -222,12 +242,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if flusher != nil {
 			flushFn = flusher.Flush
 		}
-		restored, serr := stream.NewSSERestorer(s.vault).Stream(respReader, w, flushFn)
+		sr := stream.NewSSERestorerWithOptions(s.vault, stream.Options{ExfilGuard: s.cfg.ExfilGuard})
+		restored, serr := sr.Stream(respReader, w, flushFn)
 		if serr != nil {
 			entry.Error = serr.Error()
 		}
+		blocked := sr.ExfilBlocked()
 		entry.Restored = restored
+		entry.ExfilBlocked = blocked
 		s.restoredTotal.Add(int64(restored))
+		s.exfilBlocked.Add(int64(blocked))
 		entry.LatencyUS = time.Since(start).Microseconds()
 		s.audit.Record(entry)
 		return
@@ -242,17 +266,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var restoredCount int
+	var restoredCount, blockedCount int
 	if s.vault.Len() > 0 && len(respBody) > 0 && isTextLike(ct) {
-		restoredBody, n, rerr := stream.RestoreJSON(respBody, s.vault)
+		restoredBody, res, rerr := stream.RestoreJSONWithOptions(respBody, s.vault, stream.Options{ExfilGuard: s.cfg.ExfilGuard})
 		if rerr == nil {
 			respBody = restoredBody
-			restoredCount = n
+			restoredCount = res.Restored
+			blockedCount = res.ExfilBlocked
 		}
 	}
 
 	entry.Restored = restoredCount
+	entry.ExfilBlocked = blockedCount
 	s.restoredTotal.Add(int64(restoredCount))
+	s.exfilBlocked.Add(int64(blockedCount))
 	entry.LatencyUS = time.Since(start).Microseconds()
 	s.audit.Record(entry)
 
@@ -261,12 +288,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) maskRequestBody(contentType string, raw []byte) ([]byte, []detect.Finding, error) {
+	d := s.detector.Load()
+	if d == nil {
+		return raw, nil, nil
+	}
 	ct := strings.ToLower(contentType)
 	if ct == "" || strings.Contains(ct, "json") || looksLikeJSON(raw) {
-		return stream.MaskJSON(raw, s.detector)
+		return stream.MaskJSON(raw, d)
 	}
 	if isTextLike(ct) {
-		masked, findings := s.detector.MaskString(string(raw))
+		masked, findings := d.MaskString(string(raw))
 		return []byte(masked), findings, nil
 	}
 	return raw, nil, nil

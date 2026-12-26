@@ -18,6 +18,7 @@ import (
 	"github.com/Uhudsavasindankacanokcu2/unleak/internal/detect"
 	"github.com/Uhudsavasindankacanokcu2/unleak/internal/proxy"
 	"github.com/Uhudsavasindankacanokcu2/unleak/internal/vault"
+	"github.com/Uhudsavasindankacanokcu2/unleak/internal/watch"
 )
 
 // Options controls wrapped child-process execution.
@@ -131,6 +132,16 @@ func Run(ctx context.Context, opts Options) (int, error) {
 	}
 	defer srv.Close()
 
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	if cfg.WatchEnv && (cfg.AutoDotEnv || len(cfg.EnvFiles) > 0) {
+		go watch.Watch(watchCtx, time.Second, opts.BaseDir, "", cfg.EnvFiles, func() {
+			if nd, nf, rerr := detect.New(v, cfg, opts.BaseDir); rerr == nil {
+				srv.SwapDetector(nd, nf)
+			}
+		})
+	}
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return 1, fmt.Errorf("listen ephemeral port: %w", err)
@@ -188,9 +199,9 @@ func Run(ctx context.Context, opts Options) (int, error) {
 
 	if !opts.Quiet {
 		st := srv.Stats(0)
-		if st.MaskedTotal > 0 || st.RestoredTotal > 0 || st.DotEnvFiles > 0 {
-			fmt.Fprintf(opts.Stderr, "unleak: masked %d, restored %d (%d unique, %d .env)\n",
-				st.MaskedTotal, st.RestoredTotal, st.VaultEntries, st.DotEnvFiles)
+		if st.MaskedTotal > 0 || st.RestoredTotal > 0 || st.ExfilBlocked > 0 || st.DotEnvFiles > 0 {
+			fmt.Fprintf(opts.Stderr, "unleak: masked %d, restored %d, exfil-blocked %d (%d unique, %d .env)\n",
+				st.MaskedTotal, st.RestoredTotal, st.ExfilBlocked, st.VaultEntries, st.DotEnvFiles)
 		}
 	}
 
