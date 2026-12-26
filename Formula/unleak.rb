@@ -7,22 +7,22 @@ class Unleak < Formula
   on_macos do
     on_arm do
       url "https://github.com/Uhudsavasindankacanokcu2/unleak/releases/download/v#{version}/unleak_#{version}_darwin_arm64.tar.gz"
-      sha256 "2c9ecfd7a67e2efed8fb4f7f176af5c46f5ce1aa080f7bb47907c87c812882d8"
+      sha256 "6f4a17cc6e2f6e82032ed4e80caf585eee1795f82e1d2727f826b853bb5d45f7"
     end
     on_intel do
       url "https://github.com/Uhudsavasindankacanokcu2/unleak/releases/download/v#{version}/unleak_#{version}_darwin_amd64.tar.gz"
-      sha256 "e8adad734b8ef119c990a8d2cdf346c4b97f52030b64a80a42b48530085bdc51"
+      sha256 "778ab78425c86dbae30a2d33095cb19fec87bd1626bc26227c37b7e5358a21ff"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/Uhudsavasindankacanokcu2/unleak/releases/download/v#{version}/unleak_#{version}_linux_arm64.tar.gz"
-      sha256 "3ce9fdd02d4e77bf7c56ef689f5168ea5d9f19ec478dac62f9a216e323792862"
+      sha256 "647bff9bf80c9ce5afad42a65fe78039bf78a4a800c0ae3620cadb7b10c75fa5"
     end
     on_intel do
       url "https://github.com/Uhudsavasindankacanokcu2/unleak/releases/download/v#{version}/unleak_#{version}_linux_amd64.tar.gz"
-      sha256 "d9ebd6097779860593583d23f1f6ca2c5b7d3f676fe092a5be92926ad3630862"
+      sha256 "e591f60f8c11233c7708b27ab64b33bfdd0050dd4f542f51c76c18acc9ecf42c"
     end
   end
 
