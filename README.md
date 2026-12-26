@@ -76,7 +76,7 @@ unleak test
 ok  7 secret classes verified across 3-byte SSE splits (2 cache-identical turns)
 ok  upstream leaks: 0
 ok  client restoration: exact (14 masked, 14 restored)
-ok  elapsed: 10.749ms
+ok  elapsed: 7.633ms
 ```
 
 Scan a repo, file, or stdin before pasting context:
@@ -149,10 +149,10 @@ Measured with `make bench` on Apple M2 (`darwin/arm64`, Go 1.27.4, static binary
 
 | Benchmark | Time/op | Bytes/op | Allocs/op |
 | --- | ---: | ---: | ---: |
-| `BenchmarkTokenizeHit` | 27.84 ns | 0 B | 0 |
-| `BenchmarkTokenizeMiss` | 24.92 ns | 0 B | 0 |
-| `BenchmarkRestoreSSE` | 7.18 us | 37,651 B | 83 |
-| `BenchmarkMaskRequest` (~5 KB payload) | 4.01 ms | 23,192 B | 11 |
+| `BenchmarkTokenizeHit` | 26.24 ns | 0 B | 0 |
+| `BenchmarkTokenizeMiss` | 24.86 ns | 0 B | 0 |
+| `BenchmarkRestoreSSE` | 7.11 us | 37,653 B | 83 |
+| `BenchmarkMaskRequest` (~5 KB payload) | 1.06 ms | 39,573 B | 14 |
 
 When no secrets have been seen in a session (`vault.Len() == 0`), SSE responses bypass JSON parsing completely and stream line-by-line with immediate flush.
 

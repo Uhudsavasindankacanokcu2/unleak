@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.1 - 2026-12-26
+
+- Added lossless literal substring prefilters across detector rules and removed redundant double regex scans (`BenchmarkMaskRequest` improved from `4.01 ms` to `1.06 ms` on ~5 KB payloads; `unleak test` down from `10.7 ms` to `7.6 ms`).
+- Disabled `actions/setup-go` module caching in CI/Release workflows since `go.sum` does not exist for zero-dependency builds.
+
 ## v0.1.0 - 2026-12-26
 
 Initial public release.

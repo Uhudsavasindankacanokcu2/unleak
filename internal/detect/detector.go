@@ -26,7 +26,21 @@ type regexRule struct {
 	re          *regexp.Regexp
 	group       int
 	placeholder string
+	hints       []string
+	lowerHints  []string
 	validate    func(string) bool
+}
+
+func hasAnyHint(s string, hints []string) bool {
+	if len(hints) == 0 {
+		return true
+	}
+	for _, h := range hints {
+		if strings.Contains(s, h) {
+			return true
+		}
+	}
+	return false
 }
 
 // Detector applies literal dotenv rules, regex rules, entropy-checked secret
@@ -162,8 +176,20 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 	}
 
 	// 2. High-signal secret regexes (PEM blocks, DSNs, provider keys, JWTs, auth headers).
+	var lowerOut string
+	ensureLower := func() string {
+		if lowerOut == "" {
+			lowerOut = strings.ToLower(out)
+		}
+		return lowerOut
+	}
+	hasAssign := strings.ContainsRune(out, '=') || strings.ContainsRune(out, ':')
+
 	for _, r := range d.rules {
-		if !r.re.MatchString(out) {
+		if len(r.hints) > 0 && !hasAnyHint(out, r.hints) {
+			continue
+		}
+		if len(r.lowerHints) > 0 && !hasAnyHint(ensureLower(), r.lowerHints) {
 			continue
 		}
 		if r.category == "dsn_full" {
@@ -205,7 +231,7 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 	}
 
 	// 3. Context-aware high-entropy secret assignments.
-	if d.maskEntropy && d.entropyRule.MatchString(out) {
+	if d.maskEntropy && hasAssign && hasAnyHint(ensureLower(), entropyHints) {
 		out = d.entropyRule.ReplaceAllStringFunc(out, func(match string) string {
 			sub := d.entropyRule.FindStringSubmatchIndex(match)
 			if len(sub) < 4 || sub[2] < 0 {
@@ -232,7 +258,10 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 	// 4. Optional PII rules (email, Luhn credit card, context-aware SSN, private IP).
 	if d.maskPII {
 		for _, r := range d.piiRules {
-			if !r.re.MatchString(out) {
+			if len(r.hints) > 0 && !hasAnyHint(out, r.hints) {
+				continue
+			}
+			if len(r.lowerHints) > 0 && !hasAnyHint(ensureLower(), r.lowerHints) {
 				continue
 			}
 			out = r.re.ReplaceAllStringFunc(out, func(match string) string {
@@ -316,215 +345,258 @@ func (d *Detector) maskDSN(s, ruleName string, re *regexp.Regexp, findings *[]Fi
 	})
 }
 
+var entropyHints = []string{
+	"pass", "pwd", "secret", "key", "token",
+}
+
 func compileDefaultRules() []regexRule {
 	return []regexRule{
 		// Private key blocks first so inner base64 lines are never split.
 		{
 			name:     "pem_private_key",
 			category: "pem_private_key",
+			hints:    []string{"PRIVATE KEY-----"},
 			re:       regexp.MustCompile(`-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]+?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----`),
 		},
 		// Database and broker DSNs with embedded credentials (supports '@' in passwords).
 		{
 			name:     "connection_dsn",
 			category: "dsn_full",
+			hints:    []string{"://"},
 			re:       regexp.MustCompile(`((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|sqlserver|cockroachdb|clickhouse|nats|kafka)://)([^\s/"'` + "`" + `<>]+)@([A-Za-z0-9._-]+)`),
 		},
 		// Cloud provider keys.
 		{
 			name:     "aws_access_key_id",
 			category: "aws_access_key",
+			hints:    []string{"AKIA", "ASIA", "ABIA", "ACCA"},
 			re:       regexp.MustCompile(`\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b`),
 		},
 		{
-			name:     "aws_secret_access_key",
-			category: "aws_secret_key",
-			re:       regexp.MustCompile(`(?i)\baws[_-]?secret[_-]?(?:access[_-]?)?key\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?`),
-			group:    1,
+			name:       "aws_secret_access_key",
+			category:   "aws_secret_key",
+			lowerHints: []string{"aws"},
+			re:         regexp.MustCompile(`(?i)\baws[_-]?secret[_-]?(?:access[_-]?)?key\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?`),
+			group:      1,
 		},
 		{
 			name:     "gcp_api_key",
 			category: "gcp_key",
+			hints:    []string{"AIza"},
 			re:       regexp.MustCompile(`\bAIza[0-9A-Za-z\-_]{35}\b`),
 		},
 		// Payment providers.
 		{
 			name:     "stripe_secret_key",
 			category: "stripe_key",
+			hints:    []string{"sk_live_", "rk_live_", "sk_test_", "rk_test_"},
 			re:       regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b`),
 		},
 		{
 			name:     "stripe_webhook_secret",
 			category: "stripe_key",
+			hints:    []string{"whsec_"},
 			re:       regexp.MustCompile(`\bwhsec_[0-9A-Za-z]{24,}\b`),
 		},
 		{
 			name:     "square_access_token",
 			category: "generic",
+			hints:    []string{"sq0atp-"},
 			re:       regexp.MustCompile(`\bsq0atp-[0-9A-Za-z\-_]{22,}\b`),
 		},
 		{
 			name:     "shopify_token",
 			category: "generic",
+			hints:    []string{"shpat_", "shpca_", "shppa_", "shpss_"},
 			re:       regexp.MustCompile(`\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}\b`),
 		},
 		// Source hosting & package registries.
 		{
 			name:     "github_token",
 			category: "github_token",
+			hints:    []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
 			re:       regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b`),
 		},
 		{
 			name:     "github_fine_grained_pat",
 			category: "github_token",
+			hints:    []string{"github_pat_"},
 			re:       regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{30,}\b`),
 		},
 		{
 			name:     "gitlab_pat",
 			category: "gitlab_token",
+			hints:    []string{"glpat-"},
 			re:       regexp.MustCompile(`\bglpat-[A-Za-z0-9\-_]{20,}\b`),
 		},
 		{
 			name:     "npm_token",
 			category: "generic",
+			hints:    []string{"npm_"},
 			re:       regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`),
 		},
 		{
 			name:     "pypi_token",
 			category: "generic",
+			hints:    []string{"pypi-"},
 			re:       regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9\-_]{50,}\b`),
 		},
 		{
 			name:     "dockerhub_pat",
 			category: "generic",
+			hints:    []string{"dckr_pat_"},
 			re:       regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9\-_]{24,}\b`),
 		},
 		{
 			name:     "digitalocean_token",
 			category: "generic",
+			hints:    []string{"dop_v1_", "doo_v1_", "dor_v1_"},
 			re:       regexp.MustCompile(`\bdo[por]_v1_[0-9a-fA-F]{64}\b`),
 		},
 		{
 			name:     "hashicorp_vault_token",
 			category: "generic",
+			hints:    []string{"hvs.", "hvb."},
 			re:       regexp.MustCompile(`\bhv[sb]\.[A-Za-z0-9\-_]{20,}\b`),
 		},
 		// LLM provider keys.
 		{
 			name:     "anthropic_api_key",
 			category: "anthropic_key",
+			hints:    []string{"sk-ant-"},
 			re:       regexp.MustCompile(`\bsk-ant-(?:api\d{2}-|admin\d{2}-)?[A-Za-z0-9\-_]{20,}\b`),
 		},
 		{
 			name:     "openai_api_key",
 			category: "openai_key",
+			hints:    []string{"sk-"},
 			re:       regexp.MustCompile(`\bsk-(?:proj-|svcacct-)?[A-Za-z0-9\-_]{20,}\b`),
 		},
 		{
 			name:     "huggingface_token",
 			category: "generic",
+			hints:    []string{"hf_"},
 			re:       regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}\b`),
 		},
 		{
 			name:     "groq_api_key",
 			category: "generic",
+			hints:    []string{"gsk_"},
 			re:       regexp.MustCompile(`\bgsk_[A-Za-z0-9]{24,}\b`),
 		},
 		{
 			name:     "xai_api_key",
 			category: "generic",
+			hints:    []string{"xai-"},
 			re:       regexp.MustCompile(`\bxai-[A-Za-z0-9]{32,}\b`),
 		},
 		{
 			name:     "replicate_api_token",
 			category: "generic",
+			hints:    []string{"r8_"},
 			re:       regexp.MustCompile(`\br8_[A-Za-z0-9]{32,}\b`),
 		},
 		// Chat, messaging, email & SaaS tokens.
 		{
 			name:     "slack_token",
 			category: "slack_token",
+			hints:    []string{"xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"},
 			re:       regexp.MustCompile(`\bxox(?:b|p|a|r|s)-[0-9A-Za-z\-]{20,}\b`),
 		},
 		{
 			name:     "slack_app_token",
 			category: "slack_token",
+			hints:    []string{"xapp-"},
 			re:       regexp.MustCompile(`\bxapp-\d-[A-Z0-9]+-\d+-[a-zA-Z0-9]{24,}\b`),
 		},
 		{
 			name:     "slack_webhook",
 			category: "generic",
+			hints:    []string{"hooks.slack.com/services/"},
 			re:       regexp.MustCompile(`https://hooks\.slack\.com/services/T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[A-Za-z0-9]{20,}`),
 		},
 		{
 			name:     "discord_webhook",
 			category: "generic",
+			hints:    []string{"/api/webhooks/"},
 			re:       regexp.MustCompile(`https://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/\d{17,20}/[A-Za-z0-9\-_]{60,}`),
 		},
 		{
 			name:     "twilio_api_key",
 			category: "generic",
+			hints:    []string{"SK"},
 			re:       regexp.MustCompile(`\bSK[0-9a-fA-F]{32}\b`),
 		},
 		{
 			name:     "sendgrid_api_key",
 			category: "generic",
+			hints:    []string{"SG."},
 			re:       regexp.MustCompile(`\bSG\.[A-Za-z0-9\-_]{20,}\.[A-Za-z0-9\-_]{20,}\b`),
 		},
 		{
 			name:     "mailgun_api_key",
 			category: "generic",
+			hints:    []string{"key-"},
 			re:       regexp.MustCompile(`\bkey-[0-9a-fA-F]{32}\b`),
 		},
 		{
 			name:     "resend_api_key",
 			category: "generic",
+			hints:    []string{"re_"},
 			re:       regexp.MustCompile(`\bre_[A-Za-z0-9_]{24,}\b`),
 		},
 		{
 			name:     "linear_api_key",
 			category: "generic",
+			hints:    []string{"lin_api_"},
 			re:       regexp.MustCompile(`\blin_api_[A-Za-z0-9]{32,}\b`),
 		},
 		{
 			name:     "supabase_secret_key",
 			category: "generic",
+			hints:    []string{"sbp_"},
 			re:       regexp.MustCompile(`\bsbp_[0-9a-fA-F]{40}\b`),
 		},
 		{
 			name:     "telegram_bot_token",
 			category: "generic",
+			hints:    []string{":AA"},
 			re:       regexp.MustCompile(`\b\d{8,11}:AA[A-Za-z0-9\-_]{32,}\b`),
 		},
 		{
 			name:     "sentry_dsn",
 			category: "generic",
+			hints:    []string{"https://"},
 			re:       regexp.MustCompile(`https://[0-9a-f]{32}@[A-Za-z0-9.-]+/\d+`),
 		},
 		{
 			name:     "grafana_service_token",
 			category: "generic",
+			hints:    []string{"glsa_"},
 			re:       regexp.MustCompile(`\bglsa_[A-Za-z0-9]{32}_[0-9a-f]{8}\b`),
 		},
 		// JWTs with validated base64url JSON header containing "alg".
 		{
 			name:     "jwt",
 			category: "jwt",
+			hints:    []string{"eyJ"},
 			re:       regexp.MustCompile(`\beyJ[A-Za-z0-9\-_]{10,}\.eyJ[A-Za-z0-9\-_]{10,}\.[A-Za-z0-9\-_]{10,}\b`),
 			validate: isValidJWT,
 		},
 		// Inline Authorization headers in logs, curl commands, or code snippets.
 		{
-			name:     "auth_bearer_header",
-			category: "generic",
-			re:       regexp.MustCompile(`(?i)\bAuthorization\s*:\s*Bearer\s+([A-Za-z0-9\-._~+/=]{20,})`),
-			group:    1,
+			name:       "auth_bearer_header",
+			category:   "generic",
+			lowerHints: []string{"bearer"},
+			re:         regexp.MustCompile(`(?i)\bAuthorization\s*:\s*Bearer\s+([A-Za-z0-9\-._~+/=]{20,})`),
+			group:      1,
 		},
 		{
-			name:     "auth_basic_header",
-			category: "generic",
-			re:       regexp.MustCompile(`(?i)\bAuthorization\s*:\s*Basic\s+([A-Za-z0-9+/=]{12,})`),
-			group:    1,
+			name:       "auth_basic_header",
+			category:   "generic",
+			lowerHints: []string{"basic"},
+			re:         regexp.MustCompile(`(?i)\bAuthorization\s*:\s*Basic\s+([A-Za-z0-9+/=]{12,})`),
+			group:      1,
 		},
 	}
 }
@@ -534,6 +606,7 @@ func compilePIIRules() []regexRule {
 		{
 			name:     "email_address",
 			category: "email",
+			hints:    []string{"@"},
 			re:       regexp.MustCompile(`\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b`),
 			validate: func(s string) bool {
 				lower := strings.ToLower(s)
@@ -550,14 +623,16 @@ func compilePIIRules() []regexRule {
 			validate: luhnValid,
 		},
 		{
-			name:     "us_ssn",
-			category: "ssn",
-			re:       regexp.MustCompile(`(?i)\b(?:ssn|social[_\s-]?security(?:\s*number)?)\s*[:=]\s*["']?(\d{3}-\d{2}-\d{4})["']?`),
-			group:    1,
+			name:       "us_ssn",
+			category:   "ssn",
+			lowerHints: []string{"ssn", "social"},
+			re:         regexp.MustCompile(`(?i)\b(?:ssn|social[_\s-]?security(?:\s*number)?)\s*[:=]\s*["']?(\d{3}-\d{2}-\d{4})["']?`),
+			group:      1,
 		},
 		{
 			name:     "private_ipv4",
 			category: "private_ip",
+			hints:    []string{"10.", "192.168.", "172."},
 			re:       regexp.MustCompile(`\b(?:10\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)|192\.168\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)|172\.(?:1[6-9]|2\d|3[01])\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d))\b`),
 			validate: func(ip string) bool {
 				// Avoid masking already-generated 10.255.x.y placeholders.
