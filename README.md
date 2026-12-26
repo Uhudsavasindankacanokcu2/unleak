@@ -69,10 +69,12 @@ unleak mcp --upstream http://127.0.0.1:9000/mcp --listen 127.0.0.1:4950
 unleak install-hooks --agent git
 unleak install-hooks --agent claude-code --protect-files
 
-# Audit working tree, staged diff, or recent git history
+# Audit working tree, staged diff, recent git history, or suppress reviewed baseline
 unleak scan --exit-code .
 unleak scan --staged --exit-code
 unleak scan --history --commits 50 --sarif
+unleak scan --write-baseline .unleak-baseline.json .
+unleak scan --baseline .unleak-baseline.json --exit-code .
 
 # Offline verification and environment check
 unleak test
@@ -82,7 +84,7 @@ unleak doctor
 ## GitHub Action & pre-commit
 
 ```yaml
-- uses: Uhudsavasindankacanokcu2/unleak@v1.4.0
+- uses: Uhudsavasindankacanokcu2/unleak@v1.5.0
   with:
     path: .
     sarif-out: unleak.sarif
@@ -92,7 +94,7 @@ unleak doctor
 ```yaml
 repos:
   - repo: https://github.com/Uhudsavasindankacanokcu2/unleak
-    rev: v1.4.0
+    rev: v1.5.0
     hooks:
       - id: unleak-scan
 ```

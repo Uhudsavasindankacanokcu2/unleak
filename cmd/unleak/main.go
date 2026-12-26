@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Uhudsavasindankacanokcu2/unleak/internal/baseline"
 	"github.com/Uhudsavasindankacanokcu2/unleak/internal/config"
 	"github.com/Uhudsavasindankacanokcu2/unleak/internal/detect"
 	"github.com/Uhudsavasindankacanokcu2/unleak/internal/hook"
@@ -830,6 +831,7 @@ _unleak
 type scanReport struct {
 	FilesScanned int           `json:"files_scanned"`
 	TotalFound   int           `json:"total_findings"`
+	Suppressed   int           `json:"suppressed,omitempty"`
 	Findings     []scanFinding `json:"findings"`
 }
 
@@ -839,6 +841,7 @@ type scanFinding struct {
 	Rule        string `json:"rule"`
 	Category    string `json:"category"`
 	Placeholder string `json:"placeholder"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 func cmdScan(args []string) (int, error) {
@@ -850,6 +853,8 @@ func cmdScan(args []string) (int, error) {
 	var history bool
 	var commits int
 	var exitCode bool
+	var baselinePath string
+	var writeBaselinePath string
 	registerCommonFlags(fset, &cf)
 	fset.BoolVar(&asJSON, "json", false, "output JSON report")
 	fset.BoolVar(&asSARIF, "sarif", false, "output SARIF 2.1.0 report")
@@ -857,8 +862,19 @@ func cmdScan(args []string) (int, error) {
 	fset.BoolVar(&history, "history", false, "scan added lines across recent git commits")
 	fset.IntVar(&commits, "commits", 50, "maximum number of commits to inspect with --history")
 	fset.BoolVar(&exitCode, "exit-code", false, "exit 1 when findings are detected")
+	fset.StringVar(&baselinePath, "baseline", "", "suppress reviewed findings matching SHA-256 fingerprints in baseline JSON")
+	fset.StringVar(&writeBaselinePath, "write-baseline", "", "write non-reversible SHA-256 baseline JSON of current findings")
 	if err := fset.Parse(args); err != nil {
 		return 2, err
+	}
+
+	var baseSet map[string]bool
+	if baselinePath != "" {
+		var berr error
+		baseSet, berr = baseline.LoadSet(baselinePath)
+		if berr != nil {
+			return 1, fmt.Errorf("load baseline %s: %w", baselinePath, berr)
+		}
 	}
 
 	targets := fset.Args()
@@ -888,6 +904,30 @@ func cmdScan(args []string) (int, error) {
 	}
 
 	report := scanReport{}
+	var allBaselineEntries []baseline.Entry
+	recordFindings := func(file string, lineNo int, maskedLine string, found []detect.Finding) {
+		for _, f := range found {
+			fp := baseline.Fingerprint(file, f.Rule, maskedLine)
+			allBaselineEntries = append(allBaselineEntries, baseline.Entry{
+				File:        file,
+				Rule:        f.Rule,
+				Fingerprint: fp,
+			})
+			if baseSet != nil && baseSet[fp] {
+				report.Suppressed++
+				continue
+			}
+			report.Findings = append(report.Findings, scanFinding{
+				File:        file,
+				Line:        lineNo,
+				Rule:        f.Rule,
+				Category:    f.Category,
+				Placeholder: f.Placeholder,
+				Fingerprint: fp,
+			})
+		}
+	}
+
 	scanReader := func(name string, r io.Reader) error {
 		report.FilesScanned++
 		sc := bufio.NewScanner(r)
@@ -899,16 +939,8 @@ func cmdScan(args []string) (int, error) {
 			if bytes.IndexByte([]byte(line), 0) >= 0 {
 				return nil // skip binary content
 			}
-			_, found := d.MaskStringForPath(name, line)
-			for _, f := range found {
-				report.Findings = append(report.Findings, scanFinding{
-					File:        name,
-					Line:        lineNo,
-					Rule:        f.Rule,
-					Category:    f.Category,
-					Placeholder: f.Placeholder,
-				})
-			}
+			masked, found := d.MaskStringForPath(name, line)
+			recordFindings(name, lineNo, masked, found)
 		}
 		return sc.Err()
 	}
@@ -949,16 +981,8 @@ func cmdScan(args []string) (int, error) {
 			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
 				curLine++
 				content := line[1:]
-				_, found := d.MaskStringForPath(curFile, content)
-				for _, f := range found {
-					report.Findings = append(report.Findings, scanFinding{
-						File:        curFile,
-						Line:        curLine,
-						Rule:        f.Rule,
-						Category:    f.Category,
-						Placeholder: f.Placeholder,
-					})
-				}
+				masked, found := d.MaskStringForPath(curFile, content)
+				recordFindings(curFile, curLine, masked, found)
 			}
 		}
 	} else if history {
@@ -970,7 +994,7 @@ func cmdScan(args []string) (int, error) {
 		if err != nil {
 			return 1, fmt.Errorf("git log --history: %w", err)
 		}
-		scanGitHistoryDiff(out, d, &report)
+		scanGitHistoryDiffWithBaseline(out, d, &report, recordFindings)
 	} else if len(targets) == 1 && targets[0] == "-" {
 		if err := scanReader("<stdin>", os.Stdin); err != nil {
 			return 1, err
@@ -1037,6 +1061,12 @@ func cmdScan(args []string) (int, error) {
 	}
 
 	report.TotalFound = len(report.Findings)
+	if writeBaselinePath != "" {
+		if err := baseline.Save(writeBaselinePath, allBaselineEntries); err != nil {
+			return 1, fmt.Errorf("write baseline %s: %w", writeBaselinePath, err)
+		}
+		fmt.Fprintf(os.Stderr, "unleak: wrote baseline %s (%d fingerprinted entries)\n", writeBaselinePath, len(allBaselineEntries))
+	}
 	if asSARIF {
 		results := make([]map[string]any, 0, len(report.Findings))
 		for _, f := range report.Findings {
@@ -1079,7 +1109,11 @@ func cmdScan(args []string) (int, error) {
 		for _, f := range report.Findings {
 			fmt.Printf("%s:%d  %-24s  %s\n", f.File, f.Line, f.Rule, f.Placeholder)
 		}
-		fmt.Printf("\nscanned %d files, %d findings (values redacted)\n", report.FilesScanned, report.TotalFound)
+		if report.Suppressed > 0 {
+			fmt.Printf("\nscanned %d files, %d findings (%d suppressed by baseline, values redacted)\n", report.FilesScanned, report.TotalFound, report.Suppressed)
+		} else {
+			fmt.Printf("\nscanned %d files, %d findings (values redacted)\n", report.FilesScanned, report.TotalFound)
+		}
 	}
 
 	if exitCode && report.TotalFound > 0 {
@@ -1089,6 +1123,20 @@ func cmdScan(args []string) (int, error) {
 }
 
 func scanGitHistoryDiff(diff []byte, d *detect.Detector, report *scanReport) {
+	scanGitHistoryDiffWithBaseline(diff, d, report, func(file string, lineNo int, _ string, found []detect.Finding) {
+		for _, f := range found {
+			report.Findings = append(report.Findings, scanFinding{
+				File:        file,
+				Line:        lineNo,
+				Rule:        f.Rule,
+				Category:    f.Category,
+				Placeholder: f.Placeholder,
+			})
+		}
+	})
+}
+
+func scanGitHistoryDiffWithBaseline(diff []byte, d *detect.Detector, report *scanReport, record func(file string, lineNo int, maskedLine string, found []detect.Finding)) {
 	var curSHA, curFile string
 	curLine := 0
 	seen := make(map[string]bool)
@@ -1131,20 +1179,12 @@ func scanGitHistoryDiff(diff []byte, d *detect.Detector, report *scanReport) {
 		if curFile != "" && strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
 			curLine++
 			content := line[1:]
-			_, found := d.MaskStringForPath(curFile, content)
-			for _, f := range found {
-				loc := curFile
-				if curSHA != "" {
-					loc = curSHA + ":" + curFile
-				}
-				report.Findings = append(report.Findings, scanFinding{
-					File:        loc,
-					Line:        curLine,
-					Rule:        f.Rule,
-					Category:    f.Category,
-					Placeholder: f.Placeholder,
-				})
+			masked, found := d.MaskStringForPath(curFile, content)
+			loc := curFile
+			if curSHA != "" {
+				loc = curSHA + ":" + curFile
 			}
+			record(loc, curLine, masked, found)
 		}
 	}
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0 - 2026-12-26
+
+- Added `--write-baseline <file.json>` and `--baseline <file.json>` to `unleak scan` (`internal/baseline`): stores deterministic non-reversible SHA-256 fingerprints of `(file, rule, redacted_line_shape)` so reviewed historical findings are suppressed without ever storing raw secret values while newly added secrets still fail CI.
+- Added explicit `permissions: contents: read` in `.github/workflows/ci.yml`.
+
 ## 1.4.0 - 2026-12-26
 
 - Added path- and rule-scoped `[[allowlist_rules]]` (`paths`, `rules`, `pattern`) in `.unleak.toml` and `Detector.MaskStringForPath` so test fixtures and docs can be allowlisted without suppressing checks in production paths.
