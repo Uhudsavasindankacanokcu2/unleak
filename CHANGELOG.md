@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.2.1] - 2026-12-26
+
+- **Slow-header DoS hardening:** sets `ReadHeaderTimeout: 10 * time.Second` on all `http.Server` instances (`unleak proxy`, `unleak mcp --upstream`, and `unleak run`), caught while dogfooding `unhack code`.
+
 ## [1.2.0] - 2026-12-26
 
 - **Live localhost console (`/_unleak/ui`):** zero-CDN dark-mode dashboard polling `/_unleak/stats` every 2s for masked/restored/exfil counts, category bars, and metadata-only request logs.

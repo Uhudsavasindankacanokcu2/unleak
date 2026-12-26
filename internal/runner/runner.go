@@ -146,7 +146,10 @@ func Run(ctx context.Context, opts Options) (int, error) {
 	if err != nil {
 		return 1, fmt.Errorf("listen ephemeral port: %w", err)
 	}
-	httpSrv := &http.Server{Handler: srv}
+	httpSrv := &http.Server{
+		Handler:           srv,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	go func() {
 		_ = httpSrv.Serve(ln)
 	}()

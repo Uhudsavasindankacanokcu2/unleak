@@ -291,8 +291,9 @@ func cmdProxy(args []string) error {
 	}
 
 	httpSrv := &http.Server{
-		Addr:    cfg.ListenAddr,
-		Handler: srv,
+		Addr:              cfg.ListenAddr,
+		Handler:           srv,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
@@ -390,7 +391,11 @@ func cmdMCP(args []string) (int, error) {
 		if err != nil {
 			return 1, err
 		}
-		httpSrv := &http.Server{Addr: listenAddr, Handler: h}
+		httpSrv := &http.Server{
+			Addr:              listenAddr,
+			Handler:           h,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
 		go func() {
 			<-ctx.Done()
 			sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
