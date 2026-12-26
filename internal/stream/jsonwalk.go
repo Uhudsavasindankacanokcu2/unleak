@@ -9,6 +9,17 @@ import (
 	"github.com/Uhudsavasindankacanokcu2/unleak/internal/vault"
 )
 
+// Options configures restoration safety controls.
+type Options struct {
+	ExfilGuard bool
+}
+
+// Result summarizes a JSON restoration pass.
+type Result struct {
+	Restored     int
+	ExfilBlocked int
+}
+
 // MaskJSON recursively masks string values inside a JSON payload while
 // preserving numbers, booleans, nulls, and object structure. If body is not
 // valid JSON, it falls back to plain-text masking.
@@ -64,8 +75,14 @@ func walkMask(node any, d *detect.Detector, findings *[]detect.Finding) any {
 // RestoreJSON recursively restores vault placeholders inside JSON string values.
 // Returns the original body untouched when the vault is empty or no tokens match.
 func RestoreJSON(body []byte, v *vault.Vault) ([]byte, int, error) {
+	out, res, err := RestoreJSONWithOptions(body, v, Options{})
+	return out, res.Restored, err
+}
+
+// RestoreJSONWithOptions restores placeholders with optional exfiltration sink blocking.
+func RestoreJSONWithOptions(body []byte, v *vault.Vault, opts Options) ([]byte, Result, error) {
 	if v == nil || v.Len() == 0 || len(bytes.TrimSpace(body)) == 0 {
-		return body, 0, nil
+		return body, Result{}, nil
 	}
 
 	pairs := v.TokenPairs()
@@ -73,17 +90,17 @@ func RestoreJSON(body []byte, v *vault.Vault) ([]byte, int, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	if err := dec.Decode(&root); err != nil {
-		restored, n := replaceAllPairs(string(body), pairs)
-		if n == 0 {
-			return body, 0, nil
+		restored, res := replaceAllPairsGuarded(string(body), "", pairs, opts.ExfilGuard)
+		if res.Restored == 0 && res.ExfilBlocked == 0 {
+			return body, Result{}, nil
 		}
-		return []byte(restored), n, nil
+		return []byte(restored), res, nil
 	}
 
-	total := 0
-	restoredRoot := walkRestore(root, pairs, &total)
-	if total == 0 {
-		return body, 0, nil
+	var total Result
+	restoredRoot := walkRestore(root, pairs, opts.ExfilGuard, &total)
+	if total.Restored == 0 && total.ExfilBlocked == 0 {
+		return body, Result{}, nil
 	}
 
 	out, err := marshalNoEscape(restoredRoot)
@@ -93,23 +110,24 @@ func RestoreJSON(body []byte, v *vault.Vault) ([]byte, int, error) {
 	return out, total, nil
 }
 
-func walkRestore(node any, pairs []vault.Pair, total *int) any {
+func walkRestore(node any, pairs []vault.Pair, exfilGuard bool, total *Result) any {
 	switch val := node.(type) {
 	case string:
 		if !containsAnyHint(val) {
 			return val
 		}
-		out, n := replaceAllPairs(val, pairs)
-		*total += n
+		out, res := replaceAllPairsGuarded(val, "", pairs, exfilGuard)
+		total.Restored += res.Restored
+		total.ExfilBlocked += res.ExfilBlocked
 		return out
 	case []any:
 		for i := range val {
-			val[i] = walkRestore(val[i], pairs, total)
+			val[i] = walkRestore(val[i], pairs, exfilGuard, total)
 		}
 		return val
 	case map[string]any:
 		for k, v := range val {
-			val[k] = walkRestore(v, pairs, total)
+			val[k] = walkRestore(v, pairs, exfilGuard, total)
 		}
 		return val
 	default:
@@ -118,15 +136,88 @@ func walkRestore(node any, pairs []vault.Pair, total *int) any {
 }
 
 func replaceAllPairs(s string, pairs []vault.Pair) (string, int) {
-	count := 0
-	out := s
-	for _, p := range pairs {
-		if n := strings.Count(out, p.Token); n > 0 {
-			out = strings.ReplaceAll(out, p.Token, p.Original)
-			count += n
+	out, res := replaceAllPairsGuarded(s, "", pairs, false)
+	return out, res.Restored
+}
+
+func replaceAllPairsGuarded(s, history string, pairs []vault.Pair, exfilGuard bool) (string, Result) {
+	if !exfilGuard {
+		var res Result
+		out := s
+		for _, p := range pairs {
+			if n := strings.Count(out, p.Token); n > 0 {
+				out = strings.ReplaceAll(out, p.Token, p.Original)
+				res.Restored += n
+			}
 		}
+		return out, res
 	}
-	return out, count
+
+	// Single left-to-right pass over s using longest-first pair ordering.
+	// Combine rolling history with current chunk so split exfil sinks are caught.
+	var res Result
+	var b strings.Builder
+	wrote := false
+	histLen := len(history)
+	window := history + s
+	pos := 0
+
+	for pos < len(s) {
+		bestLen := 0
+		var bestPair vault.Pair
+		for _, p := range pairs {
+			tl := len(p.Token)
+			if tl <= bestLen || pos+tl > len(s) {
+				continue
+			}
+			if s[pos:pos+tl] == p.Token {
+				bestLen = tl
+				bestPair = p
+				break // pairs are sorted longest-first
+			}
+		}
+		if bestLen == 0 {
+			pos++
+			continue
+		}
+		if !wrote {
+			b.Grow(len(s) + 32)
+			b.WriteString(s[:pos])
+			wrote = true
+		}
+		if blocked, _ := CheckExfilSink(window, histLen+pos, histLen+pos+bestLen); blocked {
+			b.WriteString(ExfilPlaceholder)
+			res.ExfilBlocked++
+		} else {
+			b.WriteString(bestPair.Original)
+			res.Restored++
+		}
+		next := pos + bestLen
+		// Write literal gap when continuing; track last emitted index.
+		pos = next
+		// Look ahead for literal slice before next match.
+		startGap := pos
+		for pos < len(s) {
+			matched := false
+			for _, p := range pairs {
+				tl := len(p.Token)
+				if pos+tl <= len(s) && s[pos:pos+tl] == p.Token {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+			pos++
+		}
+		b.WriteString(s[startGap:pos])
+	}
+
+	if !wrote {
+		return s, res
+	}
+	return b.String(), res
 }
 
 func containsAnyHint(s string) bool {

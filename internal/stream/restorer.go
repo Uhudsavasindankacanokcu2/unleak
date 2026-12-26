@@ -10,12 +10,16 @@ import (
 	"github.com/Uhudsavasindankacanokcu2/unleak/internal/vault"
 )
 
+const maxHistoryBytes = 256
+
 // StreamReplacer incrementally restores placeholder tokens across arbitrary
 // chunk boundaries, holding back only the longest suffix that could still be
 // a prefix of an active placeholder.
 type StreamReplacer struct {
 	pairs       []vault.Pair
 	pending     string
+	history     string
+	exfilGuard  bool
 	maxTokenLen int
 }
 
@@ -24,7 +28,12 @@ type StreamReplacer struct {
 // string representation so multiline or quoted secrets remain valid JSON when
 // spliced into streamed tool-call argument fragments.
 func NewStreamReplacer(pairs []vault.Pair, jsonEscape bool) *StreamReplacer {
-	r := &StreamReplacer{}
+	return NewStreamReplacerWithOptions(pairs, jsonEscape, Options{})
+}
+
+// NewStreamReplacerWithOptions builds a replacer with optional exfiltration sink blocking.
+func NewStreamReplacerWithOptions(pairs []vault.Pair, jsonEscape bool, opts Options) *StreamReplacer {
+	r := &StreamReplacer{exfilGuard: opts.ExfilGuard}
 	if len(pairs) == 0 {
 		return r
 	}
@@ -47,33 +56,63 @@ func NewStreamReplacer(pairs []vault.Pair, jsonEscape bool) *StreamReplacer {
 // Write feeds chunk into the replacer, returning text safe to emit immediately
 // and the number of placeholders restored.
 func (r *StreamReplacer) Write(chunk string) (string, int) {
+	out, res := r.WriteEx(chunk)
+	return out, res.Restored
+}
+
+// WriteEx feeds chunk into the replacer and returns restoration and exfil-block counts.
+func (r *StreamReplacer) WriteEx(chunk string) (string, Result) {
 	if len(r.pairs) == 0 {
-		return chunk, 0
+		return chunk, Result{}
 	}
 	s := r.pending + chunk
 	if s == "" {
-		return "", 0
+		return "", Result{}
 	}
 
-	s, count := replaceAllPairs(s, r.pairs)
 	hold := r.longestPrefixSuffix(s)
+	// Evaluate complete portion first only when hold == 0 or wait until tokens are complete.
+	replaced, res := replaceAllPairsGuarded(s, r.history, r.pairs, r.exfilGuard)
+	// Recompute holdback after replacing complete tokens so partial tails stay buffered.
+	hold = r.longestPrefixSuffix(replaced)
 	if hold == 0 {
 		r.pending = ""
-		return s, count
+		r.appendHistory(replaced)
+		return replaced, res
 	}
-	cut := len(s) - hold
-	r.pending = s[cut:]
-	return s[:cut], count
+	cut := len(replaced) - hold
+	emit := replaced[:cut]
+	r.pending = replaced[cut:]
+	r.appendHistory(emit)
+	return emit, res
 }
 
 // Flush replaces any remaining complete placeholders and releases all held bytes.
 func (r *StreamReplacer) Flush() (string, int) {
+	out, res := r.FlushEx()
+	return out, res.Restored
+}
+
+// FlushEx releases all remaining buffered bytes with restoration and exfil-block counts.
+func (r *StreamReplacer) FlushEx() (string, Result) {
 	if r.pending == "" {
-		return "", 0
+		return "", Result{}
 	}
-	out, count := replaceAllPairs(r.pending, r.pairs)
+	out, res := replaceAllPairsGuarded(r.pending, r.history, r.pairs, r.exfilGuard)
 	r.pending = ""
-	return out, count
+	r.appendHistory(out)
+	return out, res
+}
+
+func (r *StreamReplacer) appendHistory(s string) {
+	if !r.exfilGuard || s == "" {
+		return
+	}
+	combined := r.history + s
+	if len(combined) > maxHistoryBytes {
+		combined = combined[len(combined)-maxHistoryBytes:]
+	}
+	r.history = combined
 }
 
 func (r *StreamReplacer) longestPrefixSuffix(s string) int {
@@ -102,14 +141,21 @@ type slotKey struct {
 // placeholders inside Anthropic, OpenAI Chat Completions, OpenAI Responses,
 // and Gemini SSE payloads in real time.
 type SSERestorer struct {
-	vault    *vault.Vault
-	pairs    []vault.Pair
-	slots    map[slotKey]*StreamReplacer
-	restored int
+	vault        *vault.Vault
+	pairs        []vault.Pair
+	opts         Options
+	slots        map[slotKey]*StreamReplacer
+	restored     int
+	exfilBlocked int
 }
 
 // NewSSERestorer constructs an SSERestorer bound to v.
 func NewSSERestorer(v *vault.Vault) *SSERestorer {
+	return NewSSERestorerWithOptions(v, Options{})
+}
+
+// NewSSERestorerWithOptions constructs an SSERestorer with safety options.
+func NewSSERestorerWithOptions(v *vault.Vault, opts Options) *SSERestorer {
 	var pairs []vault.Pair
 	if v != nil && v.Len() > 0 {
 		pairs = v.TokenPairs()
@@ -117,8 +163,28 @@ func NewSSERestorer(v *vault.Vault) *SSERestorer {
 	return &SSERestorer{
 		vault: v,
 		pairs: pairs,
+		opts:  opts,
 		slots: make(map[slotKey]*StreamReplacer),
 	}
+}
+
+// ExfilBlocked returns the number of placeholders blocked in exfiltration sinks.
+func (s *SSERestorer) ExfilBlocked() int {
+	return s.exfilBlocked
+}
+
+func (s *SSERestorer) apply(r *StreamReplacer, chunk string) string {
+	out, res := r.WriteEx(chunk)
+	s.restored += res.Restored
+	s.exfilBlocked += res.ExfilBlocked
+	return out
+}
+
+func (s *SSERestorer) flushSlot(r *StreamReplacer) string {
+	out, res := r.FlushEx()
+	s.restored += res.Restored
+	s.exfilBlocked += res.ExfilBlocked
+	return out
 }
 
 func (s *SSERestorer) slot(key slotKey, jsonEscape bool) *StreamReplacer {
@@ -131,7 +197,7 @@ func (s *SSERestorer) slot(key slotKey, jsonEscape bool) *StreamReplacer {
 		pairs = s.vault.TokenPairs()
 		s.pairs = pairs
 	}
-	r := NewStreamReplacer(pairs, jsonEscape)
+	r := NewStreamReplacerWithOptions(pairs, jsonEscape, s.opts)
 	s.slots[key] = r
 	return r
 }
@@ -243,8 +309,7 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 	if err := dec.Decode(&obj); err != nil {
 		// Non-JSON SSE data: restore directly.
 		r := s.slot(slotKey{kind: "raw"}, false)
-		out, n := r.Write(rawData)
-		s.restored += n
+		out := s.apply(r, rawData)
 		if out == "" {
 			return nil
 		}
@@ -261,8 +326,7 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 			switch dt {
 			case "text_delta":
 				if txt, ok := delta["text"].(string); ok {
-					out, n := s.slot(slotKey{kind: "anthropic", index: idx, field: "text"}, false).Write(txt)
-					s.restored += n
+					out := s.apply(s.slot(slotKey{kind: "anthropic", index: idx, field: "text"}, false), txt)
 					if out == "" && txt != "" {
 						return nil
 					}
@@ -270,8 +334,7 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 				}
 			case "thinking_delta":
 				if txt, ok := delta["thinking"].(string); ok {
-					out, n := s.slot(slotKey{kind: "anthropic", index: idx, field: "thinking"}, false).Write(txt)
-					s.restored += n
+					out := s.apply(s.slot(slotKey{kind: "anthropic", index: idx, field: "thinking"}, false), txt)
 					if out == "" && txt != "" {
 						return nil
 					}
@@ -279,8 +342,7 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 				}
 			case "input_json_delta":
 				if pj, ok := delta["partial_json"].(string); ok {
-					out, n := s.slot(slotKey{kind: "anthropic", index: idx, field: "partial_json"}, true).Write(pj)
-					s.restored += n
+					out := s.apply(s.slot(slotKey{kind: "anthropic", index: idx, field: "partial_json"}, true), pj)
 					if out == "" && pj != "" {
 						return nil
 					}
@@ -310,8 +372,7 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 	if typ == "response.output_text.delta" {
 		idx := asInt(obj["output_index"])
 		if d, ok := obj["delta"].(string); ok {
-			out, n := s.slot(slotKey{kind: "oai_resp_text", index: idx, field: "delta"}, false).Write(d)
-			s.restored += n
+			out := s.apply(s.slot(slotKey{kind: "oai_resp_text", index: idx, field: "delta"}, false), d)
 			if out == "" && d != "" {
 				return nil
 			}
@@ -323,8 +384,7 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 	if typ == "response.function_call_arguments.delta" {
 		idx := asInt(obj["output_index"])
 		if d, ok := obj["delta"].(string); ok {
-			out, n := s.slot(slotKey{kind: "oai_resp_args", index: idx, field: "delta"}, true).Write(d)
-			s.restored += n
+			out := s.apply(s.slot(slotKey{kind: "oai_resp_args", index: idx, field: "delta"}, true), d)
 			if out == "" && d != "" {
 				return nil
 			}
@@ -337,9 +397,10 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 		if err := s.flushAllBeforeStop(dst); err != nil {
 			return err
 		}
-		total := 0
-		obj = walkRestore(obj, s.pairs, &total).(map[string]any)
-		s.restored += total
+		var total Result
+		obj = walkRestore(obj, s.pairs, s.opts.ExfilGuard, &total).(map[string]any)
+		s.restored += total.Restored
+		s.exfilBlocked += total.ExfilBlocked
 		return writeSSEJSON(dst, metaLines, obj)
 	}
 
@@ -358,8 +419,7 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 			if delta, ok := cm["delta"].(map[string]any); ok {
 				if content, ok := delta["content"].(string); ok && content != "" {
 					hadInput = true
-					out, n := s.slot(slotKey{kind: "oai_chat", index: idx, field: "content"}, false).Write(content)
-					s.restored += n
+					out := s.apply(s.slot(slotKey{kind: "oai_chat", index: idx, field: "content"}, false), content)
 					if out != "" {
 						hadOutput = true
 					}
@@ -367,8 +427,7 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 				}
 				if reasoning, ok := delta["reasoning_content"].(string); ok && reasoning != "" {
 					hadInput = true
-					out, n := s.slot(slotKey{kind: "oai_chat", index: idx, field: "reasoning"}, false).Write(reasoning)
-					s.restored += n
+					out := s.apply(s.slot(slotKey{kind: "oai_chat", index: idx, field: "reasoning"}, false), reasoning)
 					if out != "" {
 						hadOutput = true
 					}
@@ -384,8 +443,7 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 						if fn, ok := tcm["function"].(map[string]any); ok {
 							if args, ok := fn["arguments"].(string); ok && args != "" {
 								hadInput = true
-								out, n := s.slot(slotKey{kind: "oai_tool", index: tcIdx, field: "arguments"}, true).Write(args)
-								s.restored += n
+								out := s.apply(s.slot(slotKey{kind: "oai_tool", index: tcIdx, field: "arguments"}, true), args)
 								if out != "" {
 									hadOutput = true
 								}
@@ -432,8 +490,7 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 						}
 						if txt, ok := pm["text"].(string); ok && txt != "" {
 							hadInput = true
-							out, n := s.slot(slotKey{kind: "gemini", index: ci*1000 + pi, field: "text"}, false).Write(txt)
-							s.restored += n
+							out := s.apply(s.slot(slotKey{kind: "gemini", index: ci*1000 + pi, field: "text"}, false), txt)
 							if out != "" {
 								hadOutput = true
 							}
@@ -450,9 +507,10 @@ func (s *SSERestorer) processEvent(lines []string, dst io.Writer) error {
 	}
 
 	// Fallback: restore complete tokens in any other JSON event.
-	total := 0
-	obj = walkRestore(obj, s.pairs, &total).(map[string]any)
-	s.restored += total
+	var total Result
+	obj = walkRestore(obj, s.pairs, s.opts.ExfilGuard, &total).(map[string]any)
+	s.restored += total.Restored
+	s.exfilBlocked += total.ExfilBlocked
 	return writeSSEJSON(dst, metaLines, obj)
 }
 
@@ -463,8 +521,7 @@ func (s *SSERestorer) flushAnthropicIndex(idx int, dst io.Writer) error {
 		if !ok {
 			continue
 		}
-		tail, n := r.Flush()
-		s.restored += n
+		tail := s.flushSlot(r)
 		if tail == "" {
 			continue
 		}
@@ -499,8 +556,7 @@ func (s *SSERestorer) flushOpenAIChoice(idx int, dst io.Writer) error {
 		if !ok {
 			continue
 		}
-		tail, n := r.Flush()
-		s.restored += n
+		tail := s.flushSlot(r)
 		if tail == "" {
 			continue
 		}
@@ -529,8 +585,7 @@ func (s *SSERestorer) flushOpenAIChoice(idx int, dst io.Writer) error {
 		if k.kind != "oai_tool" || k.index/1000 != idx {
 			continue
 		}
-		tail, n := r.Flush()
-		s.restored += n
+		tail := s.flushSlot(r)
 		if tail == "" {
 			continue
 		}
