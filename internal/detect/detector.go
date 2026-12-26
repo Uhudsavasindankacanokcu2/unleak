@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Uhudsavasindankacanokcu2/unleak/internal/ac"
 	"github.com/Uhudsavasindankacanokcu2/unleak/internal/config"
 	"github.com/Uhudsavasindankacanokcu2/unleak/internal/vault"
 )
@@ -48,6 +49,7 @@ func hasAnyHint(s string, hints []string) bool {
 type Detector struct {
 	vault            *vault.Vault
 	dotenv           []DotEnvEntry
+	acMatcher        *ac.Matcher
 	rules            []regexRule
 	piiRules         []regexRule
 	entropyRule      *regexp.Regexp
@@ -116,6 +118,17 @@ func New(v *vault.Vault, cfg config.Config, baseDir string) (*Detector, int, err
 			return nil, 0, err
 		}
 		d.dotenv = entries
+		if len(entries) > 0 {
+			pats := make([]ac.Pattern, len(entries))
+			for i, e := range entries {
+				pats[i] = ac.Pattern{
+					Value:    e.Value,
+					Category: e.Category,
+					Rule:     e.Rule,
+				}
+			}
+			d.acMatcher = ac.Build(pats)
+		}
 		filesLoaded = n
 	}
 
@@ -153,25 +166,21 @@ func (d *Detector) MaskString(s string) (string, []Finding) {
 	var findings []Finding
 	out := s
 
-	// 1. Exact literal values loaded from .env files (longest-first).
-	for _, entry := range d.dotenv {
-		if !strings.Contains(out, entry.Value) {
-			continue
-		}
-		if d.isAllowed(entry.Value) {
-			continue
-		}
-		tok := d.vault.Tokenize(entry.Category, entry.Value)
-		count := strings.Count(out, entry.Value)
-		if count > 0 {
-			out = strings.ReplaceAll(out, entry.Value, tok)
-			for i := 0; i < count; i++ {
-				findings = append(findings, Finding{
-					Rule:        entry.Rule,
-					Category:    entry.Category,
-					Placeholder: tok,
-				})
+	// 1. Exact literal values loaded from .env files via single-pass Aho-Corasick.
+	if d.acMatcher != nil {
+		var matches []ac.Match
+		out, matches = d.acMatcher.ReplaceAll(out, func(p ac.Pattern) string {
+			if d.isAllowed(p.Value) {
+				return ""
 			}
+			return d.vault.Tokenize(p.Category, p.Value)
+		})
+		for _, m := range matches {
+			findings = append(findings, Finding{
+				Rule:        m.Pattern.Rule,
+				Category:    m.Pattern.Category,
+				Placeholder: m.Replacement,
+			})
 		}
 	}
 

@@ -44,6 +44,10 @@ type Config struct {
 	MaskEntropy         bool
 	EntropyThreshold    float64
 	FailClosed          bool
+	ExfilGuard          bool
+	WatchEnv            bool
+	PinMCPTools         bool
+	ProtectFiles        bool
 	MaxBodyBytes        int64
 	AuditFile           string
 	AuditMaxEntries     int
@@ -68,6 +72,10 @@ func Default() Config {
 		MaskEntropy:         true,
 		EntropyThreshold:    DefaultEntropyCutoff,
 		FailClosed:          false,
+		ExfilGuard:          true,
+		WatchEnv:            true,
+		PinMCPTools:         true,
+		ProtectFiles:        false,
 		MaxBodyBytes:        DefaultMaxBodyBytes,
 		AuditMaxEntries:     DefaultAuditCapacity,
 		Upstreams:           ups,
@@ -275,6 +283,30 @@ func (c *Config) setTopLevel(key, rawVal string) error {
 			return err
 		}
 		c.FailClosed = v
+	case "exfil_guard":
+		v, err := parseTOMLBool(rawVal)
+		if err != nil {
+			return err
+		}
+		c.ExfilGuard = v
+	case "watch_env":
+		v, err := parseTOMLBool(rawVal)
+		if err != nil {
+			return err
+		}
+		c.WatchEnv = v
+	case "pin_mcp_tools":
+		v, err := parseTOMLBool(rawVal)
+		if err != nil {
+			return err
+		}
+		c.PinMCPTools = v
+	case "protect_files":
+		v, err := parseTOMLBool(rawVal)
+		if err != nil {
+			return err
+		}
+		c.ProtectFiles = v
 	case "entropy_threshold":
 		v, err := strconv.ParseFloat(rawVal, 64)
 		if err != nil {

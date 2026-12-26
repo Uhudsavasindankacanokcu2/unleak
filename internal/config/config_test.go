@@ -14,8 +14,11 @@ func TestDefault(t *testing.T) {
 	if !cfg.AutoDotEnv || !cfg.MaskEncodedVariants || !cfg.MaskEntropy {
 		t.Fatalf("expected auto_dotenv, mask_encoded, and mask_entropy enabled by default")
 	}
-	if cfg.MaskPII {
-		t.Fatalf("expected mask_pii disabled by default")
+	if !cfg.ExfilGuard || !cfg.WatchEnv || !cfg.PinMCPTools {
+		t.Fatalf("expected exfil_guard, watch_env, and pin_mcp_tools enabled by default")
+	}
+	if cfg.MaskPII || cfg.ProtectFiles {
+		t.Fatalf("expected mask_pii and protect_files disabled by default")
 	}
 	if cfg.Upstreams["anthropic"] != "https://api.anthropic.com" {
 		t.Fatalf("unexpected anthropic upstream: %q", cfg.Upstreams["anthropic"])
@@ -32,6 +35,10 @@ auto_dotenv = false
 mask_pii = true # inline comment
 mask_hosts = true
 fail_closed = true
+exfil_guard = false
+watch_env = false
+pin_mcp_tools = false
+protect_files = true
 entropy_threshold = 4.2
 max_body_bytes = 1048576
 audit_max_entries = 250
@@ -66,8 +73,11 @@ pattern = "ipat_[A-Z0-9]{16}"
 	if cfg.AutoDotEnv {
 		t.Fatalf("expected auto_dotenv=false")
 	}
-	if !cfg.MaskPII || !cfg.MaskHosts || !cfg.FailClosed {
+	if !cfg.MaskPII || !cfg.MaskHosts || !cfg.FailClosed || !cfg.ProtectFiles {
 		t.Fatalf("expected boolean flags enabled")
+	}
+	if cfg.ExfilGuard || cfg.WatchEnv || cfg.PinMCPTools {
+		t.Fatalf("expected overridden guard flags disabled")
 	}
 	if cfg.EntropyThreshold != 4.2 {
 		t.Fatalf("entropy mismatch: %v", cfg.EntropyThreshold)
