@@ -204,6 +204,44 @@ func TestAllowlistAndCustomRule(t *testing.T) {
 	}
 }
 
+func TestV11ProviderTokens(t *testing.T) {
+	v := vault.MustNew()
+	defer v.Close()
+	cfg := config.Default()
+	cfg.AutoDotEnv = false
+	cfg.MaskEntropy = false
+
+	d, _, err := New(v, cfg, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secrets := []string{
+		"cfat" + "_0123456789abcdefghijklmnopqrstuvwxyz",
+		"vercel" + "_0123456789abcdefghijklmnop",
+		"fm2" + "_lJABCdef01234567890123456789012",
+		"pscale_" + "tkn_0123456789abcdefghijklmnopqrstuvwxyz",
+		"tskey-" + "auth-k0123456789abcdef-ABCDEF",
+		"ops_" + "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9abcdef0123456789",
+		"AGE-SECRET-" + "KEY-1QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L0123456789ABCDEFGHJKLMNP",
+		"cio" + "0123456789abcdef0123456789abcdef",
+	}
+
+	input := strings.Join(secrets, "\n") + "\nhttps://acct.blob.core.windows.net/c?sig=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789%3D&sv=2022-11-02"
+	masked, findings := d.MaskString(input)
+	if len(findings) < len(secrets)+1 {
+		t.Fatalf("expected >= %d findings, got %d: %#v", len(secrets)+1, len(findings), findings)
+	}
+	for _, s := range secrets {
+		if strings.Contains(masked, s) {
+			t.Errorf("v1.1 token leaked: %q", s)
+		}
+	}
+	if strings.Contains(masked, "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789%3D") {
+		t.Errorf("azure SAS sig leaked: %s", masked)
+	}
+}
+
 func BenchmarkMaskRequest(b *testing.B) {
 	v := vault.MustNew()
 	defer v.Close()

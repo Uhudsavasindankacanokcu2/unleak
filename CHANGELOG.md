@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.0 - 2026-12-26
+
+- **Exfiltration sink guard v1.1:** blocks DNS exfiltration (`dig`/`nslookup`/`host`/`ping`), bash `/dev/tcp/` & `/dev/udp/` redirects, raw `nc`/`ncat`/`netcat`/`socat` sockets, HTML/CSS URL sinks (`<img src>`, `<a href>`, `url()`), and remote `git push`/`clone`/`scp`/`rsync` URLs with embedded credentials.
+- **Expanded detection coverage:** adds Cloudflare (`cfat_`), Vercel (`vercel_`), Fly.io (`fm2_`/`fo1_`), PlanetScale (`pscale_tkn_`/`pscale_pw_`), Tailscale (`tskey-auth-`/`tskey-api-`), 1Password (`ops_eyJ`), Age secret keys (`AGE-SECRET-KEY-1`), Azure SAS signatures, and crates.io tokens (`cio`).
+- **MCP firewall v1.1:** adds persistent cross-session tool-schema pinning (`--lockfile`), glob-based tool allow/deny policy enforcement (`--allow-tool`, `--deny-tool`, returning JSON-RPC `-32001`), and Unicode/injection sanitization on `resources/read` and `prompts/get`.
+- **Hardened hooks & CI scanning:** Claude Code hook blocks `/dev/tcp/`, `/dev/udp/`, `$IFS` obfuscation, `gh gist create`, and encoded-pipe exfiltration; adds `unleak scan --staged`, `unleak scan --sarif`, and `unleak audit-log <file.jsonl>`.
+
 ## v1.0.0 - 2026-12-26
 
 Production release adding full deterministic protection across HTTP/SSE, MCP stdio, and Claude Code hooks:

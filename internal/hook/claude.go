@@ -25,7 +25,8 @@ type Decision struct {
 var (
 	sensitivePathRe = regexp.MustCompile(`(?i)(?:^|[\s"'/=:@(\[])(?:\.env(?:\.[a-z0-9_-]+)?|\.ssh/id_[a-z0-9_]+|\.aws/credentials|\.kube/config|\.gnupg(?:/|$)|\.netrc|\.npmrc|\.pypirc|/etc/shadow)(?:$|[\s"'/:);|&>])`)
 	envDumpRe       = regexp.MustCompile(`(?i)(?:^|[;&|(\s])(?:printenv|env|export\s+-p)(?:\s|$|[|;&])`)
-	netToolRe       = regexp.MustCompile(`(?i)\b(?:curl|wget|nc|ncat|netcat|scp|rsync|dig|nslookup|socat)\b`)
+	netToolRe       = regexp.MustCompile(`(?i)\b(?:curl|wget|nc|ncat|netcat|scp|rsync|dig|nslookup|socat)\b|/dev/(?:tcp|udp)/|\bgh\s+gist\s+create\b`)
+	encodePipeRe    = regexp.MustCompile(`(?i)\b(?:base64|xxd|od)\b`)
 	scriptNetRe     = regexp.MustCompile(`(?i)\b(?:python3?|node|ruby|perl)\b[\s\S]*\b(?:urllib|requests\.(?:get|post|put)|http\.client|https?\.request|fetch\s*\(|socket\.)`)
 	protectedReadRe = regexp.MustCompile(`(?i)(?:\.ssh/id_[a-z0-9_]+|\.aws/credentials|\.kube/config|\.gnupg(?:/|$)|\.netrc|/etc/shadow)(?:$|[\s"'/])`)
 )
@@ -123,13 +124,18 @@ func evalPreToolUse(toolName string, toolInput map[string]any, protectFiles bool
 }
 
 func checkBashExfil(cmd string) string {
-	// Skip pure .env.example references with no real secret file access.
-	hasSensitivePath := sensitivePathRe.MatchString(cmd) && !isOnlyEnvExample(cmd)
-	hasEnvDump := envDumpRe.MatchString(cmd)
-	hasNet := netToolRe.MatchString(cmd) || scriptNetRe.MatchString(cmd)
+	// Normalize $IFS / ${IFS} obfuscation into spaces before matching.
+	norm := strings.NewReplacer("${IFS}", " ", "$IFS", " ").Replace(cmd)
+	hasSensitivePath := sensitivePathRe.MatchString(norm) && !isOnlyEnvExample(norm)
+	hasEnvDump := envDumpRe.MatchString(norm)
+	hasNet := netToolRe.MatchString(norm) || scriptNetRe.MatchString(norm)
+	hasEncodedPipe := encodePipeRe.MatchString(norm) && strings.Contains(norm, "|")
 
 	if hasSensitivePath && hasNet {
 		return "blocked command combining sensitive file access with outbound network tool"
+	}
+	if hasSensitivePath && hasEncodedPipe && strings.Contains(strings.ToLower(norm), "http") {
+		return "blocked encoded sensitive file exfiltration"
 	}
 	if hasEnvDump && hasNet {
 		return "blocked command piping environment variables to outbound network tool"

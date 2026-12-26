@@ -46,7 +46,8 @@ Usage:
   unleak hook claude-code [flags]                  Claude Code PreToolUse/PostToolUse hook handler
   unleak install-hooks [flags]                     Merge unleak hooks into Claude Code settings
   unleak filter [flags]                            Stream-redact secrets from stdin to stdout
-  unleak scan [flags] [path|-]                     Audit files or stdin for secrets
+  unleak scan [flags] [path|-]                     Audit files, staged git diff, or stdin
+  unleak audit-log <file.jsonl>                    Summarize metadata-only JSONL audit log
   unleak stats [flags]                             Display live metrics from running proxy
   unleak doctor                                    Check environment, .env hygiene, and git safety
   unleak env [flags]                               Print shell exports for proxy mode
@@ -87,6 +88,8 @@ func main() {
 		err = cmdFilter(os.Args[2:])
 	case "scan":
 		code, err = cmdScan(os.Args[2:])
+	case "audit-log":
+		err = cmdAuditLog(os.Args[2:])
 	case "stats":
 		err = cmdStats(os.Args[2:])
 	case "doctor":
@@ -319,8 +322,14 @@ func cmdMCP(args []string) (int, error) {
 	fset := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	var cf commonFlags
 	var noPinTools bool
+	var lockfilePath string
+	var allowTools stringList
+	var denyTools stringList
 	registerCommonFlags(fset, &cf)
 	fset.BoolVar(&noPinTools, "no-pin-tools", false, "disable SHA-256 tool schema pinning")
+	fset.StringVar(&lockfilePath, "lockfile", "", "persistent JSON lockfile for cross-session tool schema pinning")
+	fset.Var(&allowTools, "allow-tool", "tool name glob allowed for tools/call (repeatable)")
+	fset.Var(&denyTools, "deny-tool", "tool name glob denied for tools/call (repeatable)")
 
 	flagArgs, cmdArgs := splitDashDash(args)
 	if err := fset.Parse(flagArgs); err != nil {
@@ -364,9 +373,12 @@ func cmdMCP(args []string) (int, error) {
 	defer signal.Stop(sigCh)
 
 	px := mcp.New(v, d, mcp.Options{
-		PinTools:   cfg.PinMCPTools,
-		ExfilGuard: cfg.ExfilGuard,
-		Stderr:     os.Stderr,
+		PinTools:     cfg.PinMCPTools,
+		LockfilePath: lockfilePath,
+		AllowTools:   allowTools,
+		DenyTools:    denyTools,
+		ExfilGuard:   cfg.ExfilGuard,
+		Stderr:       os.Stderr,
 	})
 	return px.RunCommand(ctx, cmdArgs, os.Stdin, os.Stdout)
 }
@@ -673,7 +685,7 @@ func cmdCompletion(args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: unleak completion <bash|zsh|fish>")
 	}
-	cmds := "run proxy mcp hook install-hooks filter scan stats doctor env completion test version help"
+	cmds := "run proxy mcp hook install-hooks filter scan audit-log stats doctor env completion test version help"
 	switch args[0] {
 	case "bash":
 		fmt.Printf(`_unleak_complete() {
@@ -734,9 +746,13 @@ func cmdScan(args []string) (int, error) {
 	fset := flag.NewFlagSet("scan", flag.ContinueOnError)
 	var cf commonFlags
 	var asJSON bool
+	var asSARIF bool
+	var staged bool
 	var exitCode bool
 	registerCommonFlags(fset, &cf)
 	fset.BoolVar(&asJSON, "json", false, "output JSON report")
+	fset.BoolVar(&asSARIF, "sarif", false, "output SARIF 2.1.0 report")
+	fset.BoolVar(&staged, "staged", false, "scan only added lines from git diff --cached")
 	fset.BoolVar(&exitCode, "exit-code", false, "exit 1 when findings are detected")
 	if err := fset.Parse(args); err != nil {
 		return 2, err
@@ -794,7 +810,55 @@ func cmdScan(args []string) (int, error) {
 		return sc.Err()
 	}
 
-	if target == "-" {
+	if staged {
+		out, err := exec.Command("git", "diff", "--cached", "-U0").Output()
+		if err != nil {
+			return 1, fmt.Errorf("git diff --cached: %w", err)
+		}
+		var curFile string
+		curLine := 0
+		seenFiles := make(map[string]bool)
+		sc := bufio.NewScanner(bytes.NewReader(out))
+		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "+++ b/") {
+				curFile = strings.TrimPrefix(line, "+++ b/")
+				if !seenFiles[curFile] {
+					seenFiles[curFile] = true
+					report.FilesScanned++
+				}
+				continue
+			}
+			if strings.HasPrefix(line, "@@ ") {
+				if plus := strings.Index(line, "+"); plus >= 0 {
+					rest := line[plus+1:]
+					if sp := strings.IndexAny(rest, ", "); sp >= 0 {
+						rest = rest[:sp]
+					}
+					var n int
+					if _, err := fmt.Sscanf(rest, "%d", &n); err == nil {
+						curLine = n - 1
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+				curLine++
+				content := line[1:]
+				_, found := d.MaskString(content)
+				for _, f := range found {
+					report.Findings = append(report.Findings, scanFinding{
+						File:        curFile,
+						Line:        curLine,
+						Rule:        f.Rule,
+						Category:    f.Category,
+						Placeholder: f.Placeholder,
+					})
+				}
+			}
+		}
+	} else if target == "-" {
 		if err := scanReader("<stdin>", os.Stdin); err != nil {
 			return 1, err
 		}
@@ -848,7 +912,41 @@ func cmdScan(args []string) (int, error) {
 	}
 
 	report.TotalFound = len(report.Findings)
-	if asJSON {
+	if asSARIF {
+		results := make([]map[string]any, 0, len(report.Findings))
+		for _, f := range report.Findings {
+			results = append(results, map[string]any{
+				"ruleId": f.Rule,
+				"level":  "error",
+				"message": map[string]any{
+					"text": fmt.Sprintf("detected %s secret (%s)", f.Category, f.Placeholder),
+				},
+				"locations": []map[string]any{
+					{
+						"physicalLocation": map[string]any{
+							"artifactLocation": map[string]any{"uri": f.File},
+							"region":           map[string]any{"startLine": maxInt(f.Line, 1)},
+						},
+					},
+				},
+			})
+		}
+		sarif := map[string]any{
+			"$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+			"version": "2.1.0",
+			"runs": []map[string]any{
+				{
+					"tool": map[string]any{
+						"driver": map[string]any{"name": "unleak", "version": version},
+					},
+					"results": results,
+				},
+			},
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(sarif)
+	} else if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(report)
@@ -863,6 +961,76 @@ func cmdScan(args []string) (int, error) {
 		return 1, nil
 	}
 	return 0, nil
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func cmdAuditLog(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: unleak audit-log <file.jsonl>")
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	var totalReqs, totalMasked, totalRestored, totalExfil int64
+	byCat := make(map[string]int64)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var rec struct {
+			Masked       int64            `json:"masked"`
+			Restored     int64            `json:"restored"`
+			ExfilBlocked int64            `json:"exfil_blocked"`
+			ByCategory   map[string]int64 `json:"by_category"`
+			Categories   []string         `json:"categories"`
+		}
+		if err := json.Unmarshal(line, &rec); err != nil {
+			continue
+		}
+		totalReqs++
+		totalMasked += rec.Masked
+		totalRestored += rec.Restored
+		totalExfil += rec.ExfilBlocked
+		for k, v := range rec.ByCategory {
+			byCat[k] += v
+		}
+		for _, c := range rec.Categories {
+			byCat[c]++
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+
+	fmt.Printf("unleak audit-log  %s\n", args[0])
+	fmt.Printf("  records:        %d\n", totalReqs)
+	fmt.Printf("  masked:         %d\n", totalMasked)
+	fmt.Printf("  restored:       %d\n", totalRestored)
+	fmt.Printf("  exfil blocked:  %d\n", totalExfil)
+	if len(byCat) > 0 {
+		keys := make([]string, 0, len(byCat))
+		for k := range byCat {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		fmt.Println("  categories:")
+		for _, k := range keys {
+			fmt.Printf("    %-20s %d\n", k, byCat[k])
+		}
+	}
+	return nil
 }
 
 func cmdEnv(args []string) error {

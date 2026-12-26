@@ -101,11 +101,12 @@ ok  elapsed: 5.906ms
 | --- | --- |
 | `unleak run [flags] -- <cmd> [args...]` | Start ephemeral proxy with hot reload and wrap coding agent |
 | `unleak proxy [flags]` | Run standalone daemon (`--listen 127.0.0.1:4949`, `--no-watch`, `--audit file.jsonl`) |
-| `unleak mcp [flags] -- <server> [args...]` | Wrap stdio MCP server with masking, unicode strip, exfil guard, and schema pinning |
+| `unleak mcp [flags] -- <server> [args...]` | Wrap stdio MCP server with masking, unicode strip, exfil guard, `--lockfile` pinning, and `--allow-tool`/`--deny-tool` policy |
 | `unleak hook claude-code [--protect-files]` | Deterministic `PreToolUse` / `PostToolUse` hook handler for Claude Code |
 | `unleak install-hooks --agent claude-code [--dry-run]` | Safely merge hooks into `~/.claude/settings.json` (saves `.bak` backup) |
 | `unleak filter [flags]` | Stream-redact secrets from stdin to stdout in shell pipelines |
-| `unleak scan [--json] [--exit-code] [path\|-]` | Audit directories, files, or stdin without printing raw secret values |
+| `unleak scan [--staged] [--sarif\|--json] [--exit-code] [path\|-]` | Audit directories, staged git diff, files, or stdin without printing raw secret values |
+| `unleak audit-log <file.jsonl>` | Summarize metadata-only JSONL audit logs |
 | `unleak stats [--listen addr] [--watch] [--json]` | Live metrics dashboard querying `/_unleak/stats` |
 | `unleak doctor` | Check installed agents, `.env*` counts, `git ls-files` safety, and upstream chains |
 | `unleak env [--shell sh\|fish]` | Print shell exports for standalone `proxy` mode |

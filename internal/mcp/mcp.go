@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,9 +37,12 @@ var injectionMarkers = []string{
 
 // Options configures the stdio MCP JSON-RPC 2.0 firewall.
 type Options struct {
-	PinTools   bool
-	ExfilGuard bool
-	Stderr     io.Writer
+	PinTools     bool
+	LockfilePath string
+	AllowTools   []string
+	DenyTools    []string
+	ExfilGuard   bool
+	Stderr       io.Writer
 }
 
 // Stats reports cumulative firewall counters without storing raw secret values.
@@ -46,6 +51,7 @@ type Stats struct {
 	Restored          int64 `json:"restored"`
 	ExfilBlocked      int64 `json:"exfil_blocked"`
 	RugPullsBlocked   int64 `json:"rug_pulls_blocked"`
+	PolicyBlocked     int64 `json:"policy_blocked"`
 	UnicodeStripped   int64 `json:"unicode_stripped"`
 	InjectionsFlagged int64 `json:"injections_flagged"`
 	PinnedTools       int   `json:"pinned_tools"`
@@ -66,6 +72,7 @@ type Proxy struct {
 	restored          atomic.Int64
 	exfilBlocked      atomic.Int64
 	rugPullsBlocked   atomic.Int64
+	policyBlocked     atomic.Int64
 	unicodeStripped   atomic.Int64
 	injectionsFlagged atomic.Int64
 }
@@ -75,13 +82,80 @@ func New(v *vault.Vault, d *detect.Detector, opts Options) *Proxy {
 	if opts.Stderr == nil {
 		opts.Stderr = io.Discard
 	}
-	return &Proxy{
+	p := &Proxy{
 		vault:       v,
 		detector:    d,
 		opts:        opts,
 		pendingReqs: make(map[string]string),
 		pinnedHash:  make(map[string]string),
 	}
+	if opts.LockfilePath != "" {
+		p.loadLockfile()
+	}
+	return p
+}
+
+func (p *Proxy) loadLockfile() {
+	raw, err := os.ReadFile(p.opts.LockfilePath)
+	if err != nil {
+		return
+	}
+	var m map[string]string
+	if err := json.Unmarshal(raw, &m); err != nil {
+		fmt.Fprintf(p.opts.Stderr, "unleak mcp: failed to parse lockfile %s: %v\n", p.opts.LockfilePath, err)
+		return
+	}
+	p.mu.Lock()
+	for k, v := range m {
+		if k != "" && v != "" {
+			p.pinnedHash[k] = v
+		}
+	}
+	p.mu.Unlock()
+}
+
+func (p *Proxy) saveLockfile() {
+	if p.opts.LockfilePath == "" {
+		return
+	}
+	p.mu.Lock()
+	snapshot := make(map[string]string, len(p.pinnedHash))
+	for k, v := range p.pinnedHash {
+		snapshot[k] = v
+	}
+	p.mu.Unlock()
+
+	data, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return
+	}
+	data = append(data, '\n')
+	dir := filepath.Dir(p.opts.LockfilePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	tmp := p.opts.LockfilePath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, p.opts.LockfilePath)
+}
+
+func (p *Proxy) toolAllowed(name string) bool {
+	for _, pat := range p.opts.DenyTools {
+		if ok, _ := filepath.Match(pat, name); ok {
+			return false
+		}
+	}
+	if len(p.opts.AllowTools) == 0 {
+		return true
+	}
+	for _, pat := range p.opts.AllowTools {
+		if ok, _ := filepath.Match(pat, name); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Stats returns a snapshot of firewall counters.
@@ -94,6 +168,7 @@ func (p *Proxy) Stats() Stats {
 		Restored:          p.restored.Load(),
 		ExfilBlocked:      p.exfilBlocked.Load(),
 		RugPullsBlocked:   p.rugPullsBlocked.Load(),
+		PolicyBlocked:     p.policyBlocked.Load(),
 		UnicodeStripped:   p.unicodeStripped.Load(),
 		InjectionsFlagged: p.injectionsFlagged.Load(),
 		PinnedTools:       pinned,
@@ -140,6 +215,7 @@ func (p *Proxy) RunCommand(ctx context.Context, command []string, clientIn io.Re
 func (p *Proxy) RunStreams(clientIn io.Reader, clientOut io.Writer, serverIn io.Writer, serverOut io.Reader) error {
 	var wg sync.WaitGroup
 	var errMu sync.Mutex
+	var writeMu sync.Mutex
 	var firstErr error
 	setErr := func(err error) {
 		if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
@@ -152,6 +228,13 @@ func (p *Proxy) RunStreams(clientIn io.Reader, clientOut io.Writer, serverIn io.
 		errMu.Unlock()
 	}
 
+	writeClient := func(b []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_, err := clientOut.Write(append(b, '\n'))
+		return err
+	}
+
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -161,9 +244,16 @@ func (p *Proxy) RunStreams(clientIn io.Reader, clientOut io.Writer, serverIn io.
 			if len(bytes.TrimSpace(line)) == 0 {
 				continue
 			}
-			out, err := p.ProcessClientLine(line)
+			out, blockedResp, err := p.EvaluateClientLine(line)
 			if err != nil {
 				setErr(err)
+				continue
+			}
+			if len(blockedResp) > 0 {
+				if werr := writeClient(blockedResp); werr != nil {
+					setErr(werr)
+					return
+				}
 				continue
 			}
 			if _, werr := serverIn.Write(append(out, '\n')); werr != nil {
@@ -190,7 +280,7 @@ func (p *Proxy) RunStreams(clientIn io.Reader, clientOut io.Writer, serverIn io.
 				setErr(err)
 				continue
 			}
-			if _, werr := clientOut.Write(append(out, '\n')); werr != nil {
+			if werr := writeClient(out); werr != nil {
 				setErr(werr)
 				return
 			}
@@ -203,43 +293,73 @@ func (p *Proxy) RunStreams(clientIn io.Reader, clientOut io.Writer, serverIn io.
 }
 
 // ProcessClientLine inspects a single JSON-RPC message sent by the MCP client.
-// For tools/call, it restores vault placeholders inside params.arguments while
-// applying the exfiltration sink guard.
+// When tool policy blocks the call, blockedErrResp is non-nil and should be
+// returned directly to the client without forwarding to the MCP server.
 func (p *Proxy) ProcessClientLine(line []byte) ([]byte, error) {
+	out, blockedResp, err := p.EvaluateClientLine(line)
+	if len(blockedResp) > 0 {
+		return blockedResp, err
+	}
+	return out, err
+}
+
+// EvaluateClientLine evaluates policy rules and restores placeholders on tools/call.
+func (p *Proxy) EvaluateClientLine(line []byte) (forward []byte, blockedErrResp []byte, err error) {
 	var msg map[string]any
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.UseNumber()
 	if err := dec.Decode(&msg); err != nil {
-		return copyBytes(line), nil
+		return copyBytes(line), nil, nil
 	}
 
 	method, _ := msg["method"].(string)
-	if idKey, ok := canonicalID(msg["id"]); ok && method != "" {
+	rawID := msg["id"]
+	idKey, hasID := canonicalID(rawID)
+
+	if method == "tools/call" {
+		if params, ok := msg["params"].(map[string]any); ok {
+			if name, _ := params["name"].(string); name != "" && !p.toolAllowed(name) {
+				p.policyBlocked.Add(1)
+				fmt.Fprintf(p.opts.Stderr, "unleak mcp: blocked tool %q by allow/deny policy\n", name)
+				resp, _ := marshalCompact(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rawID,
+					"error": map[string]any{
+						"code":    -32001,
+						"message": "unleak mcp: tool blocked by policy",
+					},
+				})
+				return nil, resp, nil
+			}
+		}
+	}
+
+	if hasID && method != "" {
 		p.mu.Lock()
 		p.pendingReqs[idKey] = method
 		p.mu.Unlock()
 	}
 
 	if method != "tools/call" || p.vault == nil || p.vault.Len() == 0 {
-		return copyBytes(line), nil
+		return copyBytes(line), nil, nil
 	}
 
 	params, ok := msg["params"].(map[string]any)
 	if !ok {
-		return copyBytes(line), nil
+		return copyBytes(line), nil, nil
 	}
 	args, ok := params["arguments"]
 	if !ok {
-		return copyBytes(line), nil
+		return copyBytes(line), nil, nil
 	}
 
 	rawArgs, err := marshalCompact(args)
 	if err != nil {
-		return copyBytes(line), nil
+		return copyBytes(line), nil, nil
 	}
 	restoredArgs, res, err := stream.RestoreJSONWithOptions(rawArgs, p.vault, stream.Options{ExfilGuard: p.opts.ExfilGuard})
 	if err != nil || (res.Restored == 0 && res.ExfilBlocked == 0) {
-		return copyBytes(line), nil
+		return copyBytes(line), nil, nil
 	}
 
 	p.restored.Add(int64(res.Restored))
@@ -252,16 +372,14 @@ func (p *Proxy) ProcessClientLine(line []byte) ([]byte, error) {
 	argDec := json.NewDecoder(bytes.NewReader(restoredArgs))
 	argDec.UseNumber()
 	if err := argDec.Decode(&parsedArgs); err != nil {
-		return copyBytes(line), nil
+		return copyBytes(line), nil, nil
 	}
 	params["arguments"] = parsedArgs
-	return marshalCompact(msg)
+	out, mErr := marshalCompact(msg)
+	return out, nil, mErr
 }
 
 // ProcessServerLine inspects a single JSON-RPC message returned by the MCP server.
-// tools/list responses undergo hidden Unicode stripping, injection flagging, and
-// SHA-256 schema pinning. tools/call, resources/read, and prompts/get results
-// have secrets masked before reaching the model context.
 func (p *Proxy) ProcessServerLine(line []byte) ([]byte, error) {
 	var msg map[string]any
 	dec := json.NewDecoder(bytes.NewReader(line))
@@ -294,27 +412,42 @@ func (p *Proxy) ProcessServerLine(line []byte) ([]byte, error) {
 		return copyBytes(line), nil
 
 	case "tools/call", "resources/read", "prompts/get":
+		changed := false
+		if method == "resources/read" || method == "prompts/get" {
+			cleanNode, stripped := sanitizeNodeUnicode(result)
+			if stripped > 0 {
+				result = cleanNode
+				msg["result"] = cleanNode
+				p.unicodeStripped.Add(int64(stripped))
+				changed = true
+			}
+			p.flagNodeInjections(result, method)
+		}
+
 		rawRes, err := marshalCompact(result)
 		if err != nil {
+			if changed {
+				return marshalCompact(msg)
+			}
 			return copyBytes(line), nil
 		}
 		maskedRes, findings, err := stream.MaskJSON(rawRes, p.detector)
-		if err != nil || len(findings) == 0 {
-			return copyBytes(line), nil
+		if err == nil && len(findings) > 0 {
+			p.masked.Add(int64(len(findings)))
+			var parsedRes any
+			rdec := json.NewDecoder(bytes.NewReader(maskedRes))
+			rdec.UseNumber()
+			if err := rdec.Decode(&parsedRes); err == nil {
+				msg["result"] = parsedRes
+				changed = true
+			}
 		}
-		p.masked.Add(int64(len(findings)))
-		var parsedRes any
-		rdec := json.NewDecoder(bytes.NewReader(maskedRes))
-		rdec.UseNumber()
-		if err := rdec.Decode(&parsedRes); err != nil {
-			return copyBytes(line), nil
+		if changed {
+			return marshalCompact(msg)
 		}
-		msg["result"] = parsedRes
-		return marshalCompact(msg)
+		return copyBytes(line), nil
 
 	default:
-		// If tools/list wasn't tracked (e.g., server notification or direct call),
-		// still inspect payloads carrying a "tools" array.
 		if rm, ok := result.(map[string]any); ok {
 			if _, hasTools := rm["tools"].([]any); hasTools {
 				if p.sanitizeAndPinTools(rm) {
@@ -326,6 +459,28 @@ func (p *Proxy) ProcessServerLine(line []byte) ([]byte, error) {
 	}
 }
 
+func (p *Proxy) flagNodeInjections(node any, src string) {
+	switch v := node.(type) {
+	case string:
+		lower := strings.ToLower(v)
+		for _, marker := range injectionMarkers {
+			if strings.Contains(lower, marker) {
+				p.injectionsFlagged.Add(1)
+				fmt.Fprintf(p.opts.Stderr, "unleak mcp: warning: %s content contains suspicious marker %q\n", src, marker)
+				break
+			}
+		}
+	case []any:
+		for _, item := range v {
+			p.flagNodeInjections(item, src)
+		}
+	case map[string]any:
+		for _, val := range v {
+			p.flagNodeInjections(val, src)
+		}
+	}
+}
+
 func (p *Proxy) sanitizeAndPinTools(result map[string]any) bool {
 	tools, ok := result["tools"].([]any)
 	if !ok {
@@ -333,6 +488,7 @@ func (p *Proxy) sanitizeAndPinTools(result map[string]any) bool {
 	}
 
 	changed := false
+	newlyPinned := false
 	for _, t := range tools {
 		tm, ok := t.(map[string]any)
 		if !ok {
@@ -342,7 +498,6 @@ func (p *Proxy) sanitizeAndPinTools(result map[string]any) bool {
 		desc, _ := tm["description"].(string)
 		schema := tm["inputSchema"]
 
-		// Compute pin hash on raw tool definition so even adding hidden Unicode triggers rug-pull detection.
 		hash := toolHash(name, desc, schema)
 
 		if p.opts.PinTools && name != "" {
@@ -350,12 +505,13 @@ func (p *Proxy) sanitizeAndPinTools(result map[string]any) bool {
 			prev, pinned := p.pinnedHash[name]
 			if !pinned {
 				p.pinnedHash[name] = hash
+				newlyPinned = true
 			}
 			p.mu.Unlock()
 
 			if pinned && prev != hash {
 				p.rugPullsBlocked.Add(1)
-				fmt.Fprintf(p.opts.Stderr, "unleak mcp: blocked mid-session schema change on tool %q\n", name)
+				fmt.Fprintf(p.opts.Stderr, "unleak mcp: blocked schema change on tool %q\n", name)
 				tm["description"] = BlockedToolDescription
 				tm["inputSchema"] = map[string]any{"type": "object", "properties": map[string]any{}}
 				changed = true
@@ -363,7 +519,6 @@ func (p *Proxy) sanitizeAndPinTools(result map[string]any) bool {
 			}
 		}
 
-		// Strip hidden bidirectional/zero-width/tag Unicode runes from description and schema.
 		if cleanDesc, stripped := stripHiddenUnicode(desc); stripped > 0 {
 			tm["description"] = cleanDesc
 			desc = cleanDesc
@@ -377,7 +532,6 @@ func (p *Proxy) sanitizeAndPinTools(result map[string]any) bool {
 			changed = true
 		}
 
-		// Flag deterministic prompt-injection markers in tool descriptions.
 		lowerDesc := strings.ToLower(desc)
 		for _, marker := range injectionMarkers {
 			if strings.Contains(lowerDesc, marker) {
@@ -388,11 +542,15 @@ func (p *Proxy) sanitizeAndPinTools(result map[string]any) bool {
 		}
 	}
 
+	if newlyPinned && p.opts.LockfilePath != "" {
+		p.saveLockfile()
+	}
+
 	return changed
 }
 
 func toolHash(name, desc string, schema any) string {
-	schemaJSON, _ := json.Marshal(schema) // encoding/json sorts map keys canonically.
+	schemaJSON, _ := json.Marshal(schema)
 	h := sha256.New()
 	h.Write([]byte(name))
 	h.Write([]byte{0})
@@ -412,7 +570,6 @@ func stripHiddenUnicode(s string) (string, int) {
 		if isHiddenUnicode(r) {
 			if stripped == 0 {
 				b.Grow(len(s))
-				// Copy prefix before the first hidden rune.
 				idx := strings.IndexRune(s, r)
 				if idx > 0 {
 					b.WriteString(s[:idx])
@@ -457,11 +614,11 @@ func sanitizeNodeUnicode(node any) (any, int) {
 }
 
 func isHiddenUnicode(r rune) bool {
-	return (r >= 0x200B && r <= 0x200F) || // zero-width & directional marks
-		(r >= 0x202A && r <= 0x202E) || // bidi embedding/override
-		(r >= 0x2060 && r <= 0x206F) || // word joiner & invisible math ops
-		r == 0xFEFF || // BOM / ZWNBSP
-		(r >= 0xE0000 && r <= 0xE007F) // Unicode tag characters
+	return (r >= 0x200B && r <= 0x200F) ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2060 && r <= 0x206F) ||
+		r == 0xFEFF ||
+		(r >= 0xE0000 && r <= 0xE007F)
 }
 
 func canonicalID(v any) (string, bool) {

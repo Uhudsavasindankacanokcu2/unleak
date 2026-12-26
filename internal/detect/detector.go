@@ -584,6 +584,62 @@ func compileDefaultRules() []regexRule {
 			hints:    []string{"glsa_"},
 			re:       regexp.MustCompile(`\bglsa_[A-Za-z0-9]{32}_[0-9a-f]{8}\b`),
 		},
+		// Additional cloud, CI/CD, mesh & key-management tokens (v1.1.0).
+		{
+			name:     "cloudflare_api_token",
+			category: "cloudflare_key",
+			hints:    []string{"cfat_"},
+			re:       regexp.MustCompile(`\bcfat_[A-Za-z0-9_\-]{30,}\b`),
+		},
+		{
+			name:     "vercel_token",
+			category: "vercel_token",
+			hints:    []string{"vercel_"},
+			re:       regexp.MustCompile(`\bvercel_[A-Za-z0-9_\-]{20,}\b`),
+		},
+		{
+			name:     "flyio_token",
+			category: "flyio_token",
+			hints:    []string{"fm2_", "fo1_"},
+			re:       regexp.MustCompile(`\bf(?:m2|o1)_[A-Za-z0-9+/=_\-]{24,}\b`),
+		},
+		{
+			name:     "planetscale_token",
+			category: "planetscale_token",
+			hints:    []string{"pscale_tkn_", "pscale_pw_"},
+			re:       regexp.MustCompile(`\bpscale_(?:tkn|pw)_[A-Za-z0-9_\-.]{24,}\b`),
+		},
+		{
+			name:     "tailscale_key",
+			category: "tailscale_key",
+			hints:    []string{"tskey-auth-", "tskey-api-"},
+			re:       regexp.MustCompile(`\btskey-(?:auth|api)-[A-Za-z0-9_\-]{20,}\b`),
+		},
+		{
+			name:     "onepassword_token",
+			category: "onepassword_token",
+			hints:    []string{"ops_eyJ"},
+			re:       regexp.MustCompile(`\bops_eyJ[A-Za-z0-9+/=_\-]{40,}\b`),
+		},
+		{
+			name:     "age_secret_key",
+			category: "age_secret_key",
+			hints:    []string{"AGE-SECRET-KEY-1"},
+			re:       regexp.MustCompile(`\bAGE-SECRET-KEY-1[0-9A-Z]{50,}\b`),
+		},
+		{
+			name:     "azure_sas_signature",
+			category: "azure_sas",
+			hints:    []string{"sig=", "sv=20"},
+			re:       regexp.MustCompile(`sig=([A-Za-z0-9%/+=_-]{24,})&[^\s"'<>]*sv=20\d{2}`),
+			group:    1,
+		},
+		{
+			name:     "cratesio_token",
+			category: "cratesio_token",
+			hints:    []string{"cio"},
+			re:       regexp.MustCompile(`\bcio[A-Za-z0-9]{32}\b`),
+		},
 		// JWTs with validated base64url JSON header containing "alg".
 		{
 			name:     "jwt",
