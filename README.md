@@ -39,18 +39,30 @@ Coding agents pull `.env` files, stack traces, `curl` snippets, and database con
 3. **MCP stdio Firewall (`unleak mcp`):** wraps any stdio MCP server. Masks secrets returned in `tools/call`, `resources/read`, and `prompts/get`; restores vault placeholders inside `tools/call` arguments (with exfil blocking); strips hidden bidirectional/zero-width/tag Unicode runes (`U+200B..U+200F`, `U+202A..U+202E`, `U+2060..U+206F`, `U+FEFF`, `U+E0000..U+E007F`); flags injection markers; and pins tool schemas by canonical SHA-256 to block mid-session rug-pull changes.
 4. **Claude Code Hooks (`unleak hook claude-code`):** deterministic `PreToolUse` / `PostToolUse` handler. Blocks bash commands that combine sensitive credential paths (`.env`, `.ssh/id_*`, `.aws/credentials`, `.kube/config`, `.netrc`, `.npmrc`, `.pypirc`, `/etc/shadow`) or `env`/`printenv` dumps with outbound network tools (exit code `2`), optionally blocks `Read` access to credential files (`--protect-files`), and masks secrets in `PostToolUse` tool output.
 
+## How it compares
+
+| Capability | `unleak` | `gitleaks` | `trufflehog` | `env-cloak` |
+| --- | :---: | :---: | :---: | :---: |
+| Single zero-dependency Go binary | yes | yes | yes | no |
+| Live LLM HTTP/SSE proxy (cache-stable HMAC tokens) | yes | no | no | partial |
+| Streamable HTTP/SSE + stdio MCP firewall | yes | no | no | no |
+| Cross-chunk exfiltration sink guard | yes | no | no | no |
+| Live localhost console (`/_unleak/ui`) | yes | no | no | no |
+| Git pre-commit + `.pre-commit-hooks.yaml` + GitHub Action | yes | yes | yes | no |
+| Claude Code & Cursor hooks | yes | no | no | no |
+
 ## Install
+
+**Homebrew:**
+
+```sh
+brew install Uhudsavasindankacanokcu2/tap/unleak
+```
 
 **Install script (macOS / Linux, verifies `SHA256SUMS`):**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Uhudsavasindankacanokcu2/unleak/main/scripts/install.sh | sh
-```
-
-**Homebrew:**
-
-```sh
-brew install Uhudsavasindankacanokcu2/unleak/unleak
 ```
 
 **Go:**
@@ -69,6 +81,34 @@ docker run --rm -p 127.0.0.1:4949:4949 unleak
 **Prebuilt archives:** [Releases](https://github.com/Uhudsavasindankacanokcu2/unleak/releases) (`darwin`, `linux`, `windows` for `amd64` and `arm64`, plus `SHA256SUMS`).
 
 Systemd and launchd unit templates live under [deploy/](deploy/).
+
+## GitHub Action & pre-commit
+
+```yaml
+# .github/workflows/secrets.yml
+- uses: Uhudsavasindankacanokcu2/unleak@v1.2.0
+  with:
+    path: .
+    sarif-out: unleak.sarif
+    fail-on-findings: "true"
+```
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/Uhudsavasindankacanokcu2/unleak
+    rev: v1.2.0
+    hooks:
+      - id: unleak-scan
+```
+
+Or install directly without `pre-commit`:
+
+```sh
+unleak install-hooks --agent git
+unleak install-hooks --agent cursor
+unleak install-hooks --agent claude-code --protect-files
+```
 
 ## Quick start
 
@@ -100,10 +140,11 @@ ok  elapsed: 5.906ms
 | Command | Purpose |
 | --- | --- |
 | `unleak run [flags] -- <cmd> [args...]` | Start ephemeral proxy with hot reload and wrap coding agent |
-| `unleak proxy [flags]` | Run standalone daemon (`--listen 127.0.0.1:4949`, `--no-watch`, `--audit file.jsonl`) |
+| `unleak proxy [flags]` | Run standalone daemon (`--listen 127.0.0.1:4949`, live console at `/_unleak/ui`, `--audit file.jsonl`) |
 | `unleak mcp [flags] -- <server> [args...]` | Wrap stdio MCP server with masking, unicode strip, exfil guard, `--lockfile` pinning, and `--allow-tool`/`--deny-tool` policy |
+| `unleak mcp --upstream <url> [--listen 127.0.0.1:4950]` | Proxy Streamable HTTP/SSE MCP servers with the exact same JSON-RPC firewall |
 | `unleak hook claude-code [--protect-files]` | Deterministic `PreToolUse` / `PostToolUse` hook handler for Claude Code |
-| `unleak install-hooks --agent claude-code [--dry-run]` | Safely merge hooks into `~/.claude/settings.json` (saves `.bak` backup) |
+| `unleak install-hooks --agent <claude-code\|cursor\|git> [--dry-run]` | Install Claude Code, Cursor, or git pre-commit hooks safely |
 | `unleak filter [flags]` | Stream-redact secrets from stdin to stdout in shell pipelines |
 | `unleak scan [--staged] [--sarif\|--json] [--exit-code] [path\|-]` | Audit directories, staged git diff, files, or stdin without printing raw secret values |
 | `unleak audit-log <file.jsonl>` | Summarize metadata-only JSONL audit logs |

@@ -43,8 +43,9 @@ Usage:
   unleak run [flags] -- <command> [args...]        Start ephemeral proxy and wrap agent
   unleak proxy [flags]                             Run standalone local proxy with hot reload
   unleak mcp [flags] -- <server> [args...]         Wrap stdio MCP server with JSON-RPC firewall
+  unleak mcp --upstream <url> [--listen addr]      Proxy Streamable HTTP/SSE MCP server
   unleak hook claude-code [flags]                  Claude Code PreToolUse/PostToolUse hook handler
-  unleak install-hooks [flags]                     Merge unleak hooks into Claude Code settings
+  unleak install-hooks [flags]                     Install claude-code, cursor, or git pre-commit hooks
   unleak filter [flags]                            Stream-redact secrets from stdin to stdout
   unleak scan [flags] [path|-]                     Audit files, staged git diff, or stdin
   unleak audit-log <file.jsonl>                    Summarize metadata-only JSONL audit log
@@ -296,8 +297,8 @@ func cmdProxy(args []string) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		fmt.Fprintf(os.Stderr, "unleak: listening on http://%s (%d .env files, %d literal values, stats: /_unleak/stats)\n",
-			cfg.ListenAddr, envFiles, d.DotEnvCount())
+		fmt.Fprintf(os.Stderr, "unleak: listening on http://%s (%d .env files, %d literal values, ui: http://%s/_unleak/ui)\n",
+			cfg.ListenAddr, envFiles, d.DotEnvCount(), cfg.ListenAddr)
 		errCh <- httpSrv.ListenAndServe()
 	}()
 
@@ -325,11 +326,15 @@ func cmdMCP(args []string) (int, error) {
 	var lockfilePath string
 	var allowTools stringList
 	var denyTools stringList
+	var upstreamURL string
+	var listenAddr string
 	registerCommonFlags(fset, &cf)
 	fset.BoolVar(&noPinTools, "no-pin-tools", false, "disable SHA-256 tool schema pinning")
 	fset.StringVar(&lockfilePath, "lockfile", "", "persistent JSON lockfile for cross-session tool schema pinning")
 	fset.Var(&allowTools, "allow-tool", "tool name glob allowed for tools/call (repeatable)")
 	fset.Var(&denyTools, "deny-tool", "tool name glob denied for tools/call (repeatable)")
+	fset.StringVar(&upstreamURL, "upstream", "", "Streamable HTTP/SSE MCP upstream URL (HTTP proxy mode)")
+	fset.StringVar(&listenAddr, "listen", "127.0.0.1:4950", "listen address for HTTP/SSE MCP proxy mode")
 
 	flagArgs, cmdArgs := splitDashDash(args)
 	if err := fset.Parse(flagArgs); err != nil {
@@ -338,8 +343,8 @@ func cmdMCP(args []string) (int, error) {
 	if len(cmdArgs) == 0 {
 		cmdArgs = fset.Args()
 	}
-	if len(cmdArgs) == 0 {
-		return 2, errors.New("usage: unleak mcp [flags] -- <server-command> [args...]")
+	if upstreamURL == "" && len(cmdArgs) == 0 {
+		return 2, errors.New("usage: unleak mcp [flags] -- <server-command> [args...] OR unleak mcp --upstream <http://...> [--listen addr]")
 	}
 
 	wd, _ := os.Getwd()
@@ -380,6 +385,24 @@ func cmdMCP(args []string) (int, error) {
 		ExfilGuard:   cfg.ExfilGuard,
 		Stderr:       os.Stderr,
 	})
+	if upstreamURL != "" {
+		h, err := px.NewHTTPHandler(upstreamURL)
+		if err != nil {
+			return 1, err
+		}
+		httpSrv := &http.Server{Addr: listenAddr, Handler: h}
+		go func() {
+			<-ctx.Done()
+			sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer scancel()
+			_ = httpSrv.Shutdown(sctx)
+		}()
+		fmt.Fprintf(os.Stderr, "unleak mcp: HTTP/SSE proxy listening on http://%s -> %s\n", listenAddr, upstreamURL)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return 1, err
+		}
+		return 0, nil
+	}
 	return px.RunCommand(ctx, cmdArgs, os.Stdin, os.Stdout)
 }
 
@@ -439,35 +462,66 @@ func cmdInstallHooks(args []string) error {
 	var settingsPath string
 	var dryRun bool
 	var protectFiles bool
-	fset.StringVar(&agent, "agent", "claude-code", "agent to configure (claude-code)")
-	fset.StringVar(&settingsPath, "settings", "", "path to agent settings.json (default ~/.claude/settings.json)")
-	fset.BoolVar(&dryRun, "dry-run", false, "print merged settings JSON without modifying disk")
+	fset.StringVar(&agent, "agent", "claude-code", "agent to configure (claude-code, cursor, git)")
+	fset.StringVar(&settingsPath, "settings", "", "path to agent settings file (or repo root for --agent git)")
+	fset.BoolVar(&dryRun, "dry-run", false, "print merged config without modifying disk")
 	fset.BoolVar(&protectFiles, "protect-files", false, "also block Read access to credential files")
 	if err := fset.Parse(args); err != nil {
 		return err
-	}
-	if agent != "claude-code" {
-		return fmt.Errorf("unsupported agent %q (supported: claude-code)", agent)
 	}
 
 	binPath, err := os.Executable()
 	if err != nil || binPath == "" {
 		binPath = "unleak"
 	}
-	out, err := hook.InstallClaudeCodeHooks(settingsPath, binPath, protectFiles, dryRun)
-	if err != nil {
-		return err
-	}
-	if dryRun {
-		fmt.Print(out)
+
+	switch agent {
+	case "claude-code":
+		out, err := hook.InstallClaudeCodeHooks(settingsPath, binPath, protectFiles, dryRun)
+		if err != nil {
+			return err
+		}
+		if dryRun {
+			fmt.Print(out)
+			return nil
+		}
+		if settingsPath == "" {
+			home, _ := os.UserHomeDir()
+			settingsPath = filepath.Join(home, ".claude", "settings.json")
+		}
+		fmt.Fprintf(os.Stderr, "unleak: installed claude-code hooks into %s (backup saved as .bak if existed)\n", settingsPath)
 		return nil
+	case "cursor":
+		out, err := hook.InstallCursorHooks(settingsPath, binPath, protectFiles, dryRun)
+		if err != nil {
+			return err
+		}
+		if dryRun {
+			fmt.Print(out)
+			return nil
+		}
+		if settingsPath == "" {
+			settingsPath = filepath.Join(".cursor", "hooks.json")
+		}
+		fmt.Fprintf(os.Stderr, "unleak: installed cursor hooks into %s\n", settingsPath)
+		return nil
+	case "git":
+		out, err := hook.InstallGitPreCommit(settingsPath, binPath, dryRun)
+		if err != nil {
+			return err
+		}
+		if dryRun {
+			fmt.Print(out)
+			return nil
+		}
+		if settingsPath == "" {
+			settingsPath = "."
+		}
+		fmt.Fprintf(os.Stderr, "unleak: installed git pre-commit hook at %s\n", filepath.Join(settingsPath, ".git", "hooks", "pre-commit"))
+		return nil
+	default:
+		return fmt.Errorf("unsupported agent %q (supported: claude-code, cursor, git)", agent)
 	}
-	if settingsPath == "" {
-		home, _ := os.UserHomeDir()
-		settingsPath = filepath.Join(home, ".claude", "settings.json")
-	}
-	fmt.Fprintf(os.Stderr, "unleak: installed claude-code hooks into %s (backup saved as .bak if existed)\n", settingsPath)
-	return nil
 }
 
 func cmdFilter(args []string) error {

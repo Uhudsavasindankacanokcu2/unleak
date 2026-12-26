@@ -1,0 +1,7 @@
+- id: unleak-scan
+  name: unleak staged secret scan
+  description: Scan staged git diff for secrets, private keys, and credentials without printing raw secret values.
+  entry: unleak scan --staged --exit-code
+  language: system
+  pass_filenames: false
+  stages: [pre-commit]

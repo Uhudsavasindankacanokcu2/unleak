@@ -1,0 +1,77 @@
+name: unleak secret scan
+description: Zero-dependency secret, PII, and credential scanner with SARIF output
+branding:
+  icon: lock
+  color: green
+inputs:
+  path:
+    description: "Directory or file path to scan"
+    required: false
+    default: "."
+  sarif-out:
+    description: "Optional path to write SARIF 2.1.0 report"
+    required: false
+    default: ""
+  pii:
+    description: "Also detect emails, Luhn credit cards, SSNs, and private IPs"
+    required: false
+    default: "false"
+  fail-on-findings:
+    description: "Exit non-zero when secrets are found"
+    required: false
+    default: "true"
+  version:
+    description: "unleak release version (without v prefix)"
+    required: false
+    default: "1.2.0"
+runs:
+  using: composite
+  steps:
+    - name: Install unleak
+      shell: bash
+      env:
+        VER: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        case "${RUNNER_OS}" in
+          Linux) os="linux"; ext="tar.gz" ;;
+          macOS) os="darwin"; ext="tar.gz" ;;
+          Windows) os="windows"; ext="zip" ;;
+          *) echo "Unsupported OS: ${RUNNER_OS}"; exit 1 ;;
+        esac
+        case "${RUNNER_ARCH}" in
+          X64) arch="amd64" ;;
+          ARM64) arch="arm64" ;;
+          *) echo "Unsupported arch: ${RUNNER_ARCH}"; exit 1 ;;
+        esac
+        asset="unleak_${VER}_${os}_${arch}.${ext}"
+        base="https://github.com/Uhudsavasindankacanokcu2/unleak/releases/download/v${VER}"
+        tmp="$(mktemp -d)"
+        curl -fsSL "${base}/${asset}" -o "${tmp}/${asset}"
+        curl -fsSL "${base}/SHA256SUMS" -o "${tmp}/SHA256SUMS"
+        (cd "${tmp}" && grep " ${asset}$" SHA256SUMS | sha256sum -c -)
+        mkdir -p "${RUNNER_TEMP}/unleak-bin"
+        if [ "${ext}" = "zip" ]; then
+          7z x "${tmp}/${asset}" -o"${RUNNER_TEMP}/unleak-bin" -y > /dev/null
+        else
+          tar -xzf "${tmp}/${asset}" -C "${RUNNER_TEMP}/unleak-bin"
+        fi
+        echo "${RUNNER_TEMP}/unleak-bin" >> "${GITHUB_PATH}"
+    - name: Run unleak scan
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        SARIF_OUT: ${{ inputs.sarif-out }}
+        PII: ${{ inputs.pii }}
+        FAIL_ON: ${{ inputs.fail-on-findings }}
+      run: |
+        set -euo pipefail
+        args=(--no-dotenv)
+        [ "${PII}" = "true" ] && args+=(--pii)
+        [ "${FAIL_ON}" = "true" ] && args+=(--exit-code)
+        if [ -n "${SARIF_OUT}" ]; then
+          args+=(--sarif)
+          unleak scan "${args[@]}" "${SCAN_PATH}" > "${SARIF_OUT}"
+        else
+          unleak scan "${args[@]}" "${SCAN_PATH}"
+        fi

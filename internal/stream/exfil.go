@@ -9,6 +9,30 @@ import (
 // ExfilPlaceholder replaces a restored secret when an exfiltration sink is detected.
 const ExfilPlaceholder = "[UNLEAK_EXFIL_BLOCKED]"
 
+func lastIndexASCIIFold(s, needle string) int {
+	n := len(needle)
+	if n == 0 || n > len(s) {
+		return -1
+	}
+	for i := len(s) - n; i >= 0; i-- {
+		match := true
+		for j := 0; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
+}
+
 var (
 	egressCmdRe   = regexp.MustCompile(`(?i)\b(?:curl|wget|nc|ncat|netcat|scp|rsync|socat|Invoke-WebRequest|urllib\.request|requests\.(?:get|post|put)|fetch\s*\()`)
 	httpSchemeRe  = regexp.MustCompile(`(?i)https?://[^\s"'` + "`" + `<>)\]\\;,]+`)
@@ -87,13 +111,13 @@ func CheckExfilSink(window string, tokStart, tokEnd int) (bool, string) {
 	}
 
 	// 3. Direct HTTP/HTTPS URL whose path, query, or fragment reaches the token.
-	if idx := strings.LastIndex(strings.ToLower(prefix), "http://"); idx >= 0 {
+	if idx := lastIndexASCIIFold(prefix, "http://"); idx >= 0 {
 		cand := prefix[idx:]
 		if !containsURLStop(cand) && isExternalURL(cand+"x") {
 			return true, "external_url_exfil"
 		}
 	}
-	if idx := strings.LastIndex(strings.ToLower(prefix), "https://"); idx >= 0 {
+	if idx := lastIndexASCIIFold(prefix, "https://"); idx >= 0 {
 		cand := prefix[idx:]
 		if !containsURLStop(cand) && isExternalURL(cand+"x") {
 			return true, "external_url_exfil"

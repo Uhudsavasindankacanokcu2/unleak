@@ -136,6 +136,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(s.Stats(25))
 		return
+	case "/_unleak/ui", "/_unleak/ui/":
+		serveUI(w, r)
+		return
 	}
 
 	start := time.Now()

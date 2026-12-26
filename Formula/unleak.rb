@@ -1,7 +1,7 @@
 class Unleak < Formula
   desc "Local secret, PII, and MCP firewall for AI coding agents"
   homepage "https://github.com/Uhudsavasindankacanokcu2/unleak"
-  version "1.1.0"
+  version "1.2.0"
   license "MIT"
 
   on_macos do

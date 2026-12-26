@@ -29,6 +29,6 @@
 
     <line x1="26" y1="382" x2="854" y2="382" stroke="#21262d" stroke-width="1"/>
     <text x="26" y="406" fill="#7ee787">unleak:</text>
-    <text x="86" y="406" fill="#c9d1d9">masked 2, restored 2 (2 unique, 1 .env)  ·  0 bytes leaked  ·  cache-stable</text>
+    <text x="86" y="406" fill="#c9d1d9">masked 2, restored 2 · HTTP/SSE MCP + /_unleak/ui · 0 bytes leaked</text>
   </g>
 </svg>
