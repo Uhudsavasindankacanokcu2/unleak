@@ -330,6 +330,62 @@ func TestScopedAllowlistRules(t *testing.T) {
 	}
 }
 
+func TestSingleLineJSONEscapedGCPServiceAccountPEM(t *testing.T) {
+	v := vault.MustNew()
+	defer v.Close()
+	cfg := config.Default()
+	cfg.AutoDotEnv = false
+
+	d, _, err := New(v, cfg, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	begin := "-----BEGIN " + "PRIVATE KEY-----"
+	end := "-----END " + "PRIVATE KEY-----"
+	// Synthetic key body (not a real key) with JSON-escaped newlines.
+	body := "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDX"
+	pem := begin + `\n` + body + `\n` + end + `\n`
+	sample := `{"type":"service_account","project_id":"demo","private_key_id":"abc123","private_key":"` + pem + `","client_email":"svc@example.iam.gserviceaccount.com"}`
+
+	masked, findings := d.MaskString(sample)
+
+	var pemFindings []Finding
+	for _, f := range findings {
+		if f.Rule == "pem_private_key" {
+			pemFindings = append(pemFindings, f)
+		}
+	}
+	if len(pemFindings) != 1 {
+		t.Fatalf("expected 1 pem_private_key finding, got %d: %#v", len(pemFindings), findings)
+	}
+	if strings.Contains(masked, body) || strings.Contains(masked, pem) {
+		t.Fatalf("PEM block leaked in masked output: %s", masked)
+	}
+	if !strings.Contains(masked, "UNLK_PEM_") {
+		t.Fatalf("expected PEM placeholder in masked output: %s", masked)
+	}
+	// Single-line JSON log must remain single-line (no real newlines injected).
+	if strings.Contains(masked, "\n") {
+		t.Fatalf("masked single-line JSON should not contain real newlines: %q", masked)
+	}
+
+	// Round trip must restore the original JSON-escaped PEM exactly.
+	restored := masked
+	for _, p := range v.TokenPairs() {
+		restored = strings.ReplaceAll(restored, p.Token, p.Original)
+	}
+	if restored != sample {
+		t.Fatalf("round-trip mismatch:\n got: %s\nwant: %s", restored, sample)
+	}
+
+	// Idempotency.
+	masked2, findings2 := d.MaskString(masked)
+	if masked2 != masked || len(findings2) != 0 {
+		t.Fatalf("expected idempotent masking, got %d new findings: %#v", len(findings2), findings2)
+	}
+}
+
 func BenchmarkMaskRequest(b *testing.B) {
 	v := vault.MustNew()
 	defer v.Close()

@@ -114,7 +114,17 @@ func formatToken(category, original string, digest []byte) string {
 				label = strings.TrimSpace(rest[:end])
 			}
 		}
-		return fmt.Sprintf("-----BEGIN %s-----\nUNLK_PEM_%s\n-----END %s-----", label, strings.ToUpper(hexStr[:16]), label)
+		nl := "\n"
+		// Preserve single-line JSON-escaped PEM shape (literal \n sequences).
+		if !strings.Contains(original, "\n") {
+			switch {
+			case strings.Contains(original, `\r\n`):
+				nl = `\r\n`
+			case strings.Contains(original, `\n`):
+				nl = `\n`
+			}
+		}
+		return fmt.Sprintf("-----BEGIN %s-----%sUNLK_PEM_%s%s-----END %s-----", label, nl, strings.ToUpper(hexStr[:16]), nl, label)
 
 	case "dsn_userinfo":
 		if strings.Contains(original, ":") {
